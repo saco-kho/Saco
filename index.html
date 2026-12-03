@@ -139,13 +139,16 @@ const LOAI = {
 };
 
 const COMPANIES = {
-  sacophar: {name:'CÔNG TY CỔ PHẦN THƯƠNG MẠI VÀ THIẾT BỊ Y TẾ SACOPHAR', addr:'Số 76 A2 KĐT Đại Kim, Phường Định Công, Thành phố Hà Nội, Việt Nam', mst:'0109271551'},
-  sacopack: {name:'CÔNG TY TNHH THƯƠNG MẠI VÀ CÔNG NGHỆ SACOPACK', addr:'Số 76 A2 KĐT Đại Kim, đường Nguyễn Cảnh Dị, Phường Định Công, Thành phố Hà Nội, Việt Nam', mst:'0110474771'}
+  sacopack: {name:'CÔNG TY TNHH THƯƠNG MẠI VÀ CÔNG NGHỆ SACOPACK', mst:'0110474771', addr:'Số 76 A2 KĐT Đại Kim, đường Nguyễn Cảnh Dị, Phường Định Công, Thành phố Hà Nội, Việt Nam', email:'Sacopack.vn@gmail.com', phone:'0969651158'},
+  sacophar: {name:'CÔNG TY CỔ PHẦN THƯƠNG MẠI & THIẾT BỊ Y TẾ SACOPHAR', mst:'0109271551', addr:'Số 76 A2 KĐT Đại Kim, đường Nguyễn Cảnh Dị, Phường Định Công, Thành phố Hà Nội, Việt Nam', email:'Sacophar.vn@gmail.com', phone:'0969651158'},
+  longchau: {name:'CÔNG TY CỔ PHẦN DƯỢC PHẨM FPT LONG CHÂU', mst:'0315275368', addr:'Số 379-381 đường Hai Bà Trưng, Phường Xuân Hòa, Thành phố Hồ Chí Minh, Việt Nam', email:'sale@nhathuoclongchau.com', phone:'02873023456'},
+  picare: {name:'CÔNG TY TNHH PICARE VIET NAM', mst:'0315127257', addr:'38/11 Nguyễn Giản Thanh, Phường Hòa Hưng, Thành phố Hồ Chí Minh, Việt Nam', email:'', phone:'0918088123'}
 };
 const savedPi = (() => { try { return JSON.parse(localStorage.getItem('kho-pi') || '{}'); } catch(e) { return {}; } })();
 let pi = {co:'sacophar', sh:'', kh:'', nh:'', ph:'', ...savedPi};
-let ox = {rcv:'', rcvAddr:'', rcvPh:'', why:'Xuất bán'};
+let ox = {rcv:'', rcvAddr:'', rcvMst:'', rcvEmail:'', rcvPh:'', why:'Xuất bán'};
 let outLines = [{item:'', lot:'', qty:''}];
+let trLines = [{item:'', lot:'', qty:''}];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const n = v => Number(v).toLocaleString('vi-VN');
@@ -318,33 +321,6 @@ async function doOut(f){
   }, `Đã xuất ${n(qty)} ${it.unit} ${it.name}.`);
 }
 
-async function doTransfer(f){
-  const to = f.to.value, it = items.find(x => x.id === f.item.value), qty = parseInt(f.qty.value), note = f.note.value.trim();
-  if (!it) return fail('Chọn mặt hàng.');
-  if (!to || to === wh) return fail('Chọn kho đích khác kho hiện tại.');
-  if (!canKeepWh(to)) return fail('Bạn không có quyền ghi vào kho đích.');
-  if (!(qty > 0)) return fail('Số lượng phải lớn hơn 0.');
-  const {left, allocs} = fefo(it.id, qty, lots);
-  if (left > 0) return fail(`Chỉ còn ${n(qty - left)} ${it.unit} còn hạn dùng để chuyển.`);
-  let toLots;
-  try { toLots = await getAll(collection(db, 'warehouses', to, 'lots')); }
-  catch(e) { return fail(errMsg(e)); }
-  const fromBefore = stockOf(it.id), toBefore = stockIn(toLots, it.id);
-  const alloc = allocs.map(a => `${a.lot} (${a.take})`).join(', ');
-  const suffix = note ? ' · ' + note : '';
-  await act(async () => {
-    const b = writeBatch(db);
-    applyAllocs(b, wh, allocs);
-    for (const a of allocs) {
-      const tid = lotId(it.id, a.lot, a.exp), tc = toLots.find(l => l.id === tid);
-      b.set(doc(db, 'warehouses', to, 'lots', tid), {itemId: it.id, lot: a.lot, exp: a.exp, qty: (tc?.qty || 0) + a.take, ncc: tc?.ncc || a.ncc || ''});
-    }
-    b.set(doc(collection(db, 'warehouses', wh, 'txs')), txData(wh, it, 'chuyen_di', qty, alloc, `Đến: ${whName(to)}${suffix}`, fromBefore - qty));
-    b.set(doc(collection(db, 'warehouses', to, 'txs')), txData(to, it, 'chuyen_den', qty, alloc, `Từ: ${whName(wh)}${suffix}`, toBefore + qty));
-    await b.commit();
-  }, `Đã chuyển ${n(qty)} ${it.unit} ${it.name} sang ${whName(to)}.`);
-}
-
 async function destroyLot(id){
   const l = lots.find(x => x.id === id);
   if (!l) return;
@@ -458,30 +434,51 @@ function ioView(){
   if (!wh) return noWh();
   const opts = items.map(i => `<option value="${i.id}">${esc(i.sku)} · ${esc(i.name)} (tồn ${n(stockOf(i.id))} ${esc(i.unit)})</option>`).join('') || '<option value="">Chưa có hàng hóa</option>';
   const toOpts = allowed().filter(w => w.id !== wh && canKeepWh(w.id)).map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('') || '<option value="">Không có kho đích</option>';
+  const card = tab === 'in' ? inCard(opts) : tab === 'out' ? outCard() : trCard(opts, toOpts);
   return `${flashHtml()}${printBtn()}
   ${canKeepHere() ? '' : '<p class="hint">Bạn chỉ xem được kho này. Cần quyền thủ kho để nhập, xuất hoặc chuyển.</p>'}
-  <fieldset ${canKeepHere() ? '' : 'disabled'}><div class="grid3">
-    <div class="card"><h2>Nhập kho</h2>
-      <form class="stack" onsubmit="event.preventDefault();doIn(this)">
-        <label>Mặt hàng<select name="item">${opts}</select></label>
-        <label>Số lô<input name="lot" required></label>
-        <label>Hạn sử dụng<input name="exp" type="date" required></label>
-        <label>Số lượng<input name="qty" type="number" min="1" required></label>
-        <label>Nhà cung cấp<input name="ncc"></label>
-        <label>Ghi chú<input name="note"></label>
-        <button class="primary">Ghi phiếu nhập</button>
-      </form></div>
-    ${outCard()}
-    <div class="card"><h2>Chuyển sang kho khác</h2>
-      <form class="stack" onsubmit="event.preventDefault();doTransfer(this)">
-        <label>Mặt hàng<select name="item">${opts}</select></label>
-        <label>Kho đích<select name="to">${toOpts}</select></label>
-        <label>Số lượng<input name="qty" type="number" min="1" required></label>
-        <label>Ghi chú<input name="note"></label>
-        <button class="primary">Ghi phiếu chuyển</button>
-        <p class="hint">Tồn trừ ở kho này và cộng ở kho đích, cùng lúc.</p>
-      </form></div>
-  </div></fieldset>`;
+  <fieldset ${canKeepHere() ? '' : 'disabled'}>${card}</fieldset>`;
+}
+
+function inCard(opts){
+  return `<div class="card"><h2>Nhập kho</h2>
+    <form class="stack" onsubmit="event.preventDefault();doIn(this)">
+      <label>Mặt hàng<select name="item">${opts}</select></label>
+      <label>Số lô<input name="lot" required></label>
+      <label>Hạn sử dụng<input name="exp" type="date" required></label>
+      <label>Số lượng<input name="qty" type="number" min="1" required></label>
+      <label>Nhà cung cấp<input name="ncc"></label>
+      <label>Ghi chú<input name="note"></label>
+      <button class="primary">Ghi phiếu nhập</button>
+    </form></div>`;
+}
+
+function trCard(opts, toOpts){
+  const rows = trLines.map((l, i) => {
+    const its = l.item ? lots.filter(x => x.itemId === l.item && x.qty > 0 && dayDiff(x.exp) > 0).sort((a, b) => a.exp.localeCompare(b.exp)) : [];
+    const unit = itemOf(l.item).unit || '';
+    return `<div class="ln">
+      <select onchange="pickTrItem(${i},this.value)">
+        <option value="">-- Chọn hàng --</option>
+        ${items.map(it => `<option value="${it.id}" ${it.id === l.item ? 'selected' : ''}>${esc(it.sku)} · ${esc(it.name)}</option>`).join('')}
+      </select>
+      <select onchange="setTrLine(${i},'lot',this.value)" ${l.item ? '' : 'disabled'}>
+        <option value="">-- Chọn lô --</option>
+        ${its.map(x => `<option value="${x.id}" ${x.id === l.lot ? 'selected' : ''}>Lô ${esc(x.lot)} · HSD ${fmtDate(x.exp)} · còn ${n(x.qty)} ${esc(unit)}</option>`).join('')}
+      </select>
+      <input type="number" min="1" placeholder="SL" value="${esc(l.qty)}" oninput="setTrLine(${i},'qty',this.value)">
+      <button type="button" class="ghost danger" onclick="delTrLine(${i})" ${trLines.length < 2 ? 'disabled' : ''}>×</button>
+    </div>`;
+  }).join('');
+  return `<div class="card"><h2>Chuyển sang kho khác</h2>
+    <form class="stack" onsubmit="event.preventDefault();doTransferMulti(this)">
+      <label>Kho đích<select name="to">${toOpts}</select></label>
+      <label>Ghi chú<input name="note"></label>
+      <p class="hint">Mỗi dòng là một lô: chọn hàng, chọn lô, nhập số lượng. Tồn trừ ở kho này và cộng ở kho đích, cùng lúc.</p>
+      ${rows}
+      <button type="button" class="ghost" onclick="addTrLine()">+ Thêm dòng</button>
+      <button class="primary">Ghi phiếu chuyển</button>
+    </form></div>`;
 }
 
 function cardView(){
@@ -571,8 +568,8 @@ function adminView(){
 
 function appView(){
   const ok = allowed();
-  const tabs = [['stock','Tồn theo lô'],['io','Nhập / xuất / chuyển'],['card','Thẻ kho'],['log','Lịch sử'],['items','Hàng hóa'], ...(isAdmin() ? [['admin','Quản trị']] : [])];
-  const views = {stock: stockView, io: ioView, card: cardView, log: logView, items: itemsView, admin: adminView};
+  const tabs = [['stock','Tồn theo lô'],['in','Nhập kho'],['out','Xuất kho'],['tr','Chuyển kho'],['card','Thẻ kho'],['log','Lịch sử'],['items','Hàng hóa'], ...(isAdmin() ? [['admin','Quản trị']] : [])];
+  const views = {stock: stockView, in: ioView, out: ioView, tr: ioView, card: cardView, log: logView, items: itemsView, admin: adminView};
   return `<div class="top">
     <select onchange="setWh(this.value)" ${ok.length ? '' : 'disabled'} aria-label="Chọn kho">
       ${ok.length ? ok.map(w => `<option value="${w.id}" ${w.id === wh ? 'selected' : ''}>${esc(w.name)}</option>`).join('') : '<option>Chưa được phân kho</option>'}
@@ -721,13 +718,14 @@ async function restoreBackup(){
 
 function printBtn(){
   if (!justDid || !txs.length) return '';
-  return `<p class="ok">Đã ghi phiếu. <button class="primary" onclick="printTx(0)">${txs[0].type === 'out' ? 'In phiếu xuất' : 'In phiếu'}</button></p>`;
+  return `<p class="ok">Đã ghi phiếu. <button class="primary" onclick="printTx(0)">${txs[0].type === 'out' ? 'In phiếu xuất' : txs[0].type.startsWith('chuyen') ? 'In phiếu chuyển' : 'In phiếu'}</button></p>`;
 }
 
 function printTx(i){
   const t = txs[i];
   if (!t) return;
   if (t.type === 'out') return printExport(t.no || t.id);
+  if (t.type === 'chuyen_di' || t.type === 'chuyen_den') return printTransfer(t.no || t.id);
   const title = {in:'PHIẾU NHẬP KHO', out:'PHIẾU XUẤT KHO', chuyen_di:'PHIẾU CHUYỂN KHO', chuyen_den:'PHIẾU NHẬN CHUYỂN KHO'}[t.type] || 'PHIẾU KHO';
   const prefix = {in:'PN', out:'PX', chuyen_di:'CD', chuyen_den:'CN'}[t.type] || 'PK';
   const no = t.no || `${prefix}-${String(t.id || '').slice(0, 8).toUpperCase()}`;
@@ -767,22 +765,22 @@ function outCard(){
       <button type="button" class="ghost danger" onclick="delLine(${i})" ${outLines.length < 2 ? 'disabled' : ''}>×</button>
     </div>`;
   }).join('');
+  const companies = Object.entries(COMPANIES);
+  const sel = (cur) => companies.map(([k, c]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   return `<div class="card"><h2>Xuất kho</h2>
-    <p class="hint">Thông tin in phiếu (không bắt buộc, để trống nếu không cần). Lưu trên máy này.</p>
     <div class="stack">
-      <label>Công ty in phiếu<select onchange="setPi('co',this.value)">
-        <option value="sacophar" ${pi.co === 'sacophar' ? 'selected' : ''}>Sacophar</option>
-        <option value="sacopack" ${pi.co === 'sacopack' ? 'selected' : ''}>Sacopack</option>
-      </select></label>
+      <label>Công ty giao hàng (in trên phiếu)<select onchange="setPi('co',this.value)">${sel(pi.co)}</select></label>
       <label>Số hóa đơn<input value="${esc(pi.sh)}" oninput="setPi('sh',this.value)"></label>
       <label>Ký hiệu hóa đơn<input value="${esc(pi.kh)}" oninput="setPi('kh',this.value)"></label>
       <label>Ngày hóa đơn<input type="date" value="${esc(pi.nh)}" onchange="setPi('nh',this.value)"></label>
-      <label>Điện thoại bên giao<input value="${esc(pi.ph)}" oninput="setPi('ph',this.value)"></label>
     </div>
     <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
     <form class="stack" onsubmit="event.preventDefault();doOutMulti()">
+      <label>Công ty nhận hàng (điền tự động)<select onchange="pickRecipient(this.value)"><option value="">-- Chọn công ty --</option>${sel('')}</select></label>
       <label>Người nhận hàng<input value="${esc(ox.rcv)}" oninput="setOx('rcv',this.value)" required></label>
       <label>Địa chỉ người nhận<input value="${esc(ox.rcvAddr)}" oninput="setOx('rcvAddr',this.value)"></label>
+      <label>Mã số thuế người nhận<input value="${esc(ox.rcvMst)}" oninput="setOx('rcvMst',this.value)"></label>
+      <label>Email người nhận<input value="${esc(ox.rcvEmail)}" oninput="setOx('rcvEmail',this.value)"></label>
       <label>Điện thoại người nhận<input value="${esc(ox.rcvPh)}" oninput="setOx('rcvPh',this.value)"></label>
       <label>Lý do xuất kho<input value="${esc(ox.why)}" oninput="setOx('why',this.value)"></label>
       <p class="hint">Mỗi dòng là một lô: chọn hàng, chọn lô, nhập số lượng. Muốn xuất nhiều lô của cùng một hàng, thêm nhiều dòng.</p>
@@ -791,6 +789,13 @@ function outCard(){
       <button class="primary">Ghi phiếu xuất</button>
     </form>
   </div>`;
+}
+
+function pickRecipient(k){
+  const c = COMPANIES[k];
+  if (!c) return;
+  ox.rcv = c.name; ox.rcvAddr = c.addr; ox.rcvMst = c.mst; ox.rcvEmail = c.email; ox.rcvPh = c.phone;
+  render();
 }
 
 function pickItem(i, v){
@@ -838,7 +843,7 @@ async function doOutMulti(){
         const parts = [{lot: r.lot.lot, exp: r.lot.exp, take: r.qty}];
         t.set(doc(collection(db, 'warehouses', wh, 'txs')), {
           ...txData(wh, it, 'out', r.qty, `${r.lot.lot} (${r.qty})`, ox.why, run[it.id]),
-          no: noOut, parts, rcv: ox.rcv, rcvAddr: ox.rcvAddr, rcvPh: ox.rcvPh
+          no: noOut, parts, rcv: ox.rcv, rcvAddr: ox.rcvAddr, rcvMst: ox.rcvMst, rcvEmail: ox.rcvEmail, rcvPh: ox.rcvPh
         });
       }
     });
@@ -863,16 +868,18 @@ function printExport(key){
     }
   }
   const exp = e => e ? fmtDate(e) : '';
+  const coHead = `<div class="co"><b>${esc(co.name)}</b><br>Địa chỉ: ${esc(co.addr)}<br>Mã số thuế: ${esc(co.mst)}${co.email ? '<br>Email: ' + esc(co.email) : ''}<br>Điện thoại: ${esc(co.phone)}</div>`;
   const pageSlip = `<div class="page">
-    <div class="ex-head"><div class="co"><b>${co.name}</b><br>${co.addr}<br>Mã số thuế: ${co.mst}</div>
+    <div class="ex-head">${coHead}
       <div class="formno"><b>MẪU SỐ 02 - VT</b><br><i>Kèm theo Thông tư số 99/2025/TT-BTC ngày 27 tháng 10 năm 2025 của Bộ Tài chính</i></div></div>
     <h1>PHIẾU XUẤT KHO</h1>
     <p class="center"><i>${ngay}</i></p>
     ${hd}
     <p>Họ và tên người nhận hàng: <b>${esc(h.rcv)}</b></p>
     <p>Địa chỉ (Bộ phận): ${esc(h.rcvAddr)}</p>
+    <p>Mã số thuế: ${esc(h.rcvMst)} &nbsp;&nbsp; Email: ${esc(h.rcvEmail)} &nbsp;&nbsp; Điện thoại: ${esc(h.rcvPh)}</p>
     <p>Lý do xuất kho: ${esc(h.note)}</p>
-    <p>Xuất tại kho: ${esc(whName(h.wh))} &nbsp;&nbsp; Địa điểm: ${co.addr}</p>
+    <p>Xuất tại kho: ${esc(whName(h.wh))} &nbsp;&nbsp; Địa điểm: ${esc(co.addr)}</p>
     <table><thead><tr><th>STT</th><th>Tên hàng hóa</th><th>Mã số</th><th>Lô</th><th>HSD</th><th>ĐVT</th><th class="r">Số lượng</th></tr></thead>
     <tbody>${lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.name)}</td><td>${esc(l.sku)}</td><td>${esc(l.lot)}</td><td>${exp(l.exp)}</td><td>${esc(l.unit)}</td><td class="r">${n(l.qty)}</td></tr>`).join('')}
     <tr><td colspan="6" class="r"><b>Cộng</b></td><td class="r"><b>${n(total)}</b></td></tr></tbody></table>
@@ -888,19 +895,22 @@ function printExport(key){
     </div>
   </div>`;
   const pageBB = `<div class="page">
-    <div class="ex-head"><div class="co"><b>${co.name}</b><br>${co.addr}<br>Mã số thuế: ${co.mst}</div>
+    <div class="ex-head">${coHead}
       <div class="formno"><b>CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</b><br><i>Độc lập - Tự do - Hạnh phúc</i></div></div>
     <h1>BIÊN BẢN GIAO HÀNG HOÁ</h1>
     ${hd}
     <p><b>Bên A (Bên nhận hàng):</b> ${esc(h.rcv)}</p>
     <p>Địa chỉ: ${esc(h.rcvAddr)}</p>
+    <p>Mã số thuế: ${esc(h.rcvMst)} &nbsp;&nbsp; Email: ${esc(h.rcvEmail)}</p>
     <p>Điện thoại: ${esc(h.rcvPh)}</p>
-    <p><b>Bên B (Bên giao hàng):</b> ${co.name}</p>
-    <p>Địa chỉ: ${co.addr}</p>
-    <p>Điện thoại: ${esc(pi.ph)}</p>
+    <p><b>Bên B (Bên giao hàng):</b> ${esc(co.name)}</p>
+    <p>Địa chỉ: ${esc(co.addr)}</p>
+    <p>Mã số thuế: ${esc(co.mst)}${co.email ? ' &nbsp;&nbsp; Email: ' + esc(co.email) : ''}</p>
+    <p>Điện thoại: ${esc(co.phone)}</p>
     <p><i>Hai bên cùng nhau thống nhất số lượng giao hàng như sau:</i></p>
     <table><thead><tr><th>STT</th><th>Mã hàng</th><th>Tên hàng</th><th>Số lô</th><th>HSD</th><th>ĐVT</th><th class="r">Số lượng</th></tr></thead>
     <tbody>${lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.sku)}</td><td>${esc(l.name)}</td><td>${esc(l.lot)}</td><td>${exp(l.exp)}</td><td>${esc(l.unit)}</td><td class="r">${n(l.qty)}</td></tr>`).join('')}</tbody></table>
+    <p class="rightdate"><i>${ngay}</i></p>
     <div class="sig2">
       <div><b>ĐẠI DIỆN BÊN A</b><br><i>(Ký, ghi rõ họ tên)</i></div>
       <div><b>ĐẠI DIỆN BÊN B</b><br><i>(Ký, ghi rõ họ tên)</i></div>
@@ -910,8 +920,105 @@ function printExport(key){
   window.print();
 }
 
-Object.assign(window, {login, register, logout, setWh, setTab, setQ, setFilter, doIn, doOut, doTransfer, destroyLot,
-  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, addLine, delLine, doOutMulti, printExport});
+function pickTrItem(i, v){ trLines[i].item = v; trLines[i].lot = ''; render(); }
+function setTrLine(i, k, v){ trLines[i][k] = v; }
+function addTrLine(){ trLines.push({item:'', lot:'', qty:''}); render(); }
+function delTrLine(i){ trLines.splice(i, 1); render(); }
+
+async function doTransferMulti(f){
+  const to = f.to.value, note = f.note.value.trim();
+  const reqs = trLines.filter(l => l.item || l.lot || l.qty).map(l => ({it: items.find(x => x.id === l.item), lot: lots.find(x => x.id === l.lot), qty: parseInt(l.qty)}));
+  if (!to) return fail('Chọn kho đích.');
+  if (to === wh) return fail('Kho đích phải khác kho hiện tại.');
+  if (!canKeepWh(to)) return fail('Bạn không có quyền ghi vào kho đích.');
+  if (!reqs.length) return fail('Thêm ít nhất một dòng hàng.');
+  if (reqs.some(r => !r.it)) return fail('Chọn mặt hàng cho từng dòng.');
+  if (reqs.some(r => !r.lot || r.lot.itemId !== r.it.id)) return fail('Chọn lô cho từng dòng.');
+  if (reqs.some(r => !(r.qty > 0))) return fail('Số lượng mỗi dòng phải lớn hơn 0.');
+  if (reqs.some(r => dayDiff(r.lot.exp) <= 0)) return fail('Có lô đã hết hạn, không chuyển được.');
+  const used = {};
+  for (const r of reqs) {
+    used[r.lot.id] = (used[r.lot.id] || 0) + r.qty;
+    if (used[r.lot.id] > r.lot.qty) return fail(`Lô ${r.lot.lot}: chỉ còn ${n(r.lot.qty)}, đang chuyển ${n(used[r.lot.id])}.`);
+  }
+  let toLots;
+  try { toLots = await getAll(collection(db, 'warehouses', to, 'lots')); }
+  catch(e) { return fail(errMsg(e)); }
+  const tgt = {};
+  for (const r of reqs) {
+    const tid = lotId(r.it.id, r.lot.lot, r.lot.exp);
+    if (!tgt[tid]) tgt[tid] = {itemId: r.it.id, lot: r.lot.lot, exp: r.lot.exp, ncc: r.lot.ncc || '', add: 0, base: toLots.find(x => x.id === tid)?.qty || 0};
+    tgt[tid].add += r.qty;
+  }
+  let noCd = '';
+  await act(async () => {
+    await runTransaction(db, async t => {
+      noCd = await nextNo(t, wh, 'CD');
+      const noCn = await nextNo(t, to, 'CN');
+      for (const id of Object.keys(used)) {
+        const l = lots.find(x => x.id === id), rest = l.qty - used[id], ref = doc(db, 'warehouses', wh, 'lots', id);
+        if (rest > 0) t.set(ref, {itemId: l.itemId, lot: l.lot, exp: l.exp, qty: rest, ncc: l.ncc || ''});
+        else t.delete(ref);
+      }
+      for (const tid of Object.keys(tgt)) {
+        const g = tgt[tid];
+        t.set(doc(db, 'warehouses', to, 'lots', tid), {itemId: g.itemId, lot: g.lot, exp: g.exp, qty: g.base + g.add, ncc: g.ncc});
+      }
+      const srcRun = {}, tgtRun = {};
+      for (const r of reqs) {
+        const it = r.it;
+        if (!(it.id in srcRun)) srcRun[it.id] = stockOf(it.id);
+        srcRun[it.id] -= r.qty;
+        if (!(it.id in tgtRun)) tgtRun[it.id] = stockIn(toLots, it.id);
+        tgtRun[it.id] += r.qty;
+        const parts = [{lot: r.lot.lot, exp: r.lot.exp, take: r.qty}];
+        const alloc = `${r.lot.lot} (${r.qty})`;
+        t.set(doc(collection(db, 'warehouses', wh, 'txs')), {...txData(wh, it, 'chuyen_di', r.qty, alloc, note, srcRun[it.id]), no: noCd, parts, peer: whName(to)});
+        t.set(doc(collection(db, 'warehouses', to, 'txs')), {...txData(to, it, 'chuyen_den', r.qty, alloc, note, tgtRun[it.id]), no: noCn, parts, peer: whName(wh)});
+      }
+    });
+    trLines = [{item:'', lot:'', qty:''}];
+  }, 'Đã ghi phiếu chuyển.');
+  if (noCd) { flash = {ok: true, text: `Đã ghi phiếu chuyển ${noCd}.`}; render(); }
+}
+
+function printTransfer(key){
+  const rows = txs.filter(x => (x.type === 'chuyen_di' || x.type === 'chuyen_den') && (x.no || x.id) === key).slice().reverse();
+  if (!rows.length) return;
+  const h = rows[0], isOut = h.type === 'chuyen_di';
+  const from = isOut ? whName(h.wh) : (h.peer || ''), to = isOut ? (h.peer || '') : whName(h.wh);
+  const d = new Date(h.ts);
+  const ngay = `ngày ${z(d.getDate())} tháng ${z(d.getMonth() + 1)} năm ${d.getFullYear()}`;
+  const lines = [];
+  let total = 0;
+  for (const r of rows) {
+    for (const p of (r.parts || [{lot: r.alloc, exp: '', take: r.qty}])) {
+      lines.push({sku: r.sku, name: r.name, unit: r.unit, lot: p.lot, exp: p.exp, qty: p.take});
+      total += p.take;
+    }
+  }
+  const exp = e => e ? fmtDate(e) : '';
+  $('slip').innerHTML = `<div class="slipdoc"><div class="page">
+    <h1>PHIẾU CHUYỂN KHO</h1>
+    <p class="center"><i>${ngay}</i></p>
+    <p>Số phiếu: <b>${esc(h.no || key)}</b></p>
+    <p>Từ kho: <b>${esc(from)}</b> &nbsp;&nbsp; Đến kho: <b>${esc(to)}</b></p>
+    <p>Ghi chú: ${esc(h.note)}</p>
+    <table><thead><tr><th>STT</th><th>Mã hàng</th><th>Tên hàng</th><th>Số lô</th><th>HSD</th><th>ĐVT</th><th class="r">Số lượng</th></tr></thead>
+    <tbody>${lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.sku)}</td><td>${esc(l.name)}</td><td>${esc(l.lot)}</td><td>${exp(l.exp)}</td><td>${esc(l.unit)}</td><td class="r">${n(l.qty)}</td></tr>`).join('')}
+    <tr><td colspan="6" class="r"><b>Cộng</b></td><td class="r"><b>${n(total)}</b></td></tr></tbody></table>
+    <p class="rightdate"><i>${ngay}</i></p>
+    <div class="sig5">
+      <div><b>NGƯỜI LẬP PHIẾU</b><br><i>(Ký, họ tên)</i></div>
+      <div><b>THỦ KHO XUẤT</b><br><i>(Ký, họ tên)</i></div>
+      <div><b>THỦ KHO NHẬN</b><br><i>(Ký, họ tên)</i></div>
+    </div>
+  </div></div>`;
+  window.print();
+}
+
+Object.assign(window, {login, register, logout, setWh, setTab, setQ, setFilter, doIn, doOut, destroyLot,
+  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer});
 </script>
 </body>
 </html>
