@@ -92,6 +92,27 @@ dialog::backdrop{background:rgba(22,32,43,.5)}
 
 <div id="slip"></div>
 
+<dialog id="editDlg">
+  <form id="editForm" onsubmit="saveEditIn(event)">
+    <h2>Sửa phiếu nhập</h2>
+    <div class="form-grid">
+      <label class="full">Kho<select name="wh"></select></label>
+      <label class="full">Mặt hàng<select name="item"></select></label>
+      <label>Số lô<input name="lot" required></label>
+      <label>Hạn sử dụng (dd/mm/yyyy)<input name="exp" placeholder="dd/mm/yyyy" required></label>
+      <label>Số lượng<input name="qty" type="number" min="1" required></label>
+      <label>Nhà cung cấp<input name="ncc"></label>
+      <label class="full">Ghi chú<input name="note"></label>
+    </div>
+    <p class="err" id="errEdit"></p>
+    <p class="hint">Chỉ quản trị viên sửa được phiếu. Số phiếu giữ nguyên. Số tồn sau của các phiếu sau có thể cần bấm Tải lại để cập nhật.</p>
+    <div class="dlg-actions">
+      <button type="button" class="ghost" onclick="document.getElementById('editDlg').close()">Hủy</button>
+      <button class="primary" type="submit">Lưu</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="dlg">
   <form id="itemForm" onsubmit="saveItem(event)">
     <h2 id="dlgTitle"></h2>
@@ -178,7 +199,7 @@ const authMsg = e => ({
   'auth/email-already-in-use':'Email này đã đăng ký.', 'auth/weak-password':'Mật khẩu cần ít nhất 6 ký tự.'
 }[e.code] || 'Không thực hiện được, hãy thử lại.');
 
-let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [];
+let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [], editTxId = '';
 
 const getAll = async ref => (await getDocs(ref)).docs.map(d => ({id: d.id, ...d.data()}));
 const byName = (a,b) => a.name.localeCompare(b.name, 'vi');
@@ -314,7 +335,7 @@ function setFilter(v){ filterItem = v; render(); }
 
 async function doIn(f){
   const it = items.find(x => x.id === f.item.value);
-  const lot = f.lot.value.trim(), exp = f.exp.value, qty = parseInt(f.qty.value), ncc = f.ncc.value.trim(), note = f.note.value.trim();
+  const lot = f.lot.value.trim(), exp = parseVN(f.exp.value), qty = parseInt(f.qty.value), ncc = f.ncc.value.trim(), note = f.note.value.trim();
   if (!it) return fail('Chọn mặt hàng.');
   if (!lot || !exp) return fail('Nhập số lô và hạn sử dụng.');
   if (dayDiff(exp) <= 0) return fail('Hạn sử dụng phải sau hôm nay.');
@@ -324,7 +345,7 @@ async function doIn(f){
     await runTransaction(db, async t => {
       const no = await nextNo(t, wh, 'PN');
       t.set(doc(db, 'warehouses', wh, 'lots', id), {itemId: it.id, lot, exp, qty: (cur?.qty || 0) + qty, ncc: cur?.ncc || ncc});
-      t.set(doc(collection(db, 'warehouses', wh, 'txs')), {...txData(wh, it, 'in', qty, `${lot} (${qty})`, note, before + qty), no});
+      t.set(doc(collection(db, 'warehouses', wh, 'txs')), {...txData(wh, it, 'in', qty, `${lot} (${qty})`, note, before + qty), no, lotId: id, lot, exp, ncc: ncc || cur?.ncc || ''});
     });
   }, `Đã nhập ${n(qty)} ${it.unit} ${it.name}, lô ${lot}.`);
 }
@@ -519,7 +540,7 @@ function inCard(opts){
       <label>Tìm hàng (mã hoặc tên)<input oninput="fillItems(this,'in_item',true)"></label>
       <label>Mặt hàng<select name="item" id="in_item">${opts}</select></label>
       <label>Số lô<input name="lot" required></label>
-      <label>Hạn sử dụng<input name="exp" type="date" required></label>
+      <label>Hạn sử dụng (dd/mm/yyyy)<input name="exp" placeholder="dd/mm/yyyy" required></label>
       <label>Số lượng<input name="qty" type="number" min="1" required></label>
       <label>Nhà cung cấp<input name="ncc"></label>
       <label>Ghi chú<input name="note"></label>
@@ -593,7 +614,7 @@ function logView(){
     <tbody>${txs.map((t, i) => `<tr><td>${fmtTime(t.ts)}</td><td>${esc(t.sku)}</td><td>${esc(t.name)}</td>
       <td><span class="tag ${t.type}">${TYPE[t.type] || t.type}</span></td>
       <td class="num">${['in','chuyen_den'].includes(t.type) ? '+' : '−'}${n(t.qty)} ${esc(t.unit)}</td>
-      <td>${esc(t.alloc)}</td><td class="num">${n(t.after)}</td><td>${esc(t.note)}</td><td>${esc(t.by)}</td><td><button class="ghost" onclick="printTx(${i})">In</button></td></tr>`).join('')}</tbody>
+      <td>${esc(t.alloc)}</td><td class="num">${n(t.after)}</td><td>${esc(t.note)}</td><td>${esc(t.by)}</td><td><div class="actions"><button class="ghost" onclick="printTx(${i})">In</button>${t.type === 'in' && isAdmin() ? `<button class="ghost" onclick="openEditIn('${t.id}')">Sửa</button>` : ''}</div></td></tr>`).join('')}</tbody>
   </table></div>`;
 }
 
@@ -857,7 +878,7 @@ function outCard(){
       <label>Công ty giao hàng (in trên phiếu)<select onchange="setPi('co',this.value)">${sel(pi.co)}</select></label>
       <label>Số hóa đơn<input value="${esc(pi.sh)}" oninput="setPi('sh',this.value)"></label>
       <label>Ký hiệu hóa đơn<input value="${esc(pi.kh)}" oninput="setPi('kh',this.value)"></label>
-      <label>Ngày hóa đơn<input type="date" value="${esc(pi.nh)}" onchange="setPi('nh',this.value)"></label>
+      <label>Ngày hóa đơn (dd/mm/yyyy)<input value="${pi.nh ? fmtDate(pi.nh) : ''}" placeholder="dd/mm/yyyy" onchange="setPi('nh', parseVN(this.value) || '')"></label>
     </div>
     <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
     <form class="stack" onsubmit="event.preventDefault();doOutMulti()">
@@ -1134,8 +1155,91 @@ async function reserveNos(t, list){
   });
 }
 
+function parseVN(s){
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec((s || '').trim());
+  if (!m) return null;
+  const d = +m[1], mo = +m[2], y = +m[3];
+  const dt = new Date(y, mo - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+  return `${y}-${z(mo)}-${z(d)}`;
+}
+
+function findOldLot(tx){
+  if (tx.lotId) {
+    const l = lots.find(x => x.id === tx.lotId);
+    if (l) return l;
+  }
+  const name = (tx.alloc || '').split(' (')[0];
+  return lots.find(x => x.itemId === tx.itemId && x.lot === name) || null;
+}
+
+function openEditIn(id){
+  const t = txs.find(x => x.id === id);
+  if (!t || t.type !== 'in') return;
+  editTxId = id;
+  const f = $('editForm'), old = findOldLot(t);
+  f.wh.innerHTML = allowed().map(w => `<option value="${w.id}" ${w.id === t.wh ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+  f.item.innerHTML = items.map(i => `<option value="${i.id}" ${i.id === t.itemId ? 'selected' : ''}>${esc(i.sku)} · ${esc(i.name)}</option>`).join('');
+  f.lot.value = old?.lot || (t.alloc || '').split(' (')[0];
+  f.exp.value = old ? fmtDate(old.exp) : '';
+  f.qty.value = t.qty;
+  f.ncc.value = old?.ncc || '';
+  f.note.value = t.note || '';
+  $('errEdit').textContent = old ? '' : 'Không tìm thấy lô gốc, có thể lô đã xuất hết. Không sửa được phiếu này.';
+  $('editDlg').showModal();
+}
+
+async function saveEditIn(e){
+  e.preventDefault();
+  const f = e.target, err = $('errEdit');
+  const tx = txs.find(t => t.id === editTxId);
+  if (!tx || tx.type !== 'in') return err.textContent = 'Không tìm thấy phiếu nhập.';
+  const wh1 = f.wh.value, it = items.find(x => x.id === f.item.value);
+  const lot = f.lot.value.trim(), exp = parseVN(f.exp.value), qty = parseInt(f.qty.value), ncc = f.ncc.value.trim(), note = f.note.value.trim();
+  if (!it) return err.textContent = 'Chọn mặt hàng.';
+  if (!lot) return err.textContent = 'Nhập số lô.';
+  if (!exp || dayDiff(exp) <= 0) return err.textContent = 'Hạn sử dụng phải có dạng dd/mm/yyyy và sau hôm nay.';
+  if (!(qty > 0)) return err.textContent = 'Số lượng phải lớn hơn 0.';
+  const old = findOldLot(tx);
+  if (!old) return err.textContent = 'Không tìm thấy lô gốc, có thể lô đã xuất hết. Không sửa được phiếu này.';
+
+  const oldWh = tx.wh || wh;
+  const oldRef = doc(db, 'warehouses', oldWh, 'lots', old.id);
+  const newId = lotId(it.id, lot, exp);
+  const newRef = doc(db, 'warehouses', wh1, 'lots', newId);
+  const oldTxRef = doc(db, 'warehouses', oldWh, 'txs', tx.id);
+  const newTxRef = doc(collection(db, 'warehouses', wh1, 'txs'));
+  const curStock = (perWh[it.id] || {})[wh1] || 0;
+  const adj = (wh1 === oldWh && it.id === tx.itemId) ? -tx.qty : 0;
+  const after = curStock + adj + qty;
+  const same = newRef.path === oldRef.path;
+
+  $('editDlg').close();
+  await act(async () => {
+    await runTransaction(db, async t => {
+      const oldSnap = await t.get(oldRef);
+      const newSnap = same ? oldSnap : await t.get(newRef);
+      if (!oldSnap.exists()) throw new Error('lô gốc không còn');
+      const oldData = oldSnap.data();
+      const oldLeft = oldData.qty - tx.qty;
+      if (oldLeft < 0) throw new Error('lô đã xuất bớt, không thể giảm số lượng nhập gốc');
+      if (same) {
+        t.set(newRef, {itemId: it.id, lot, exp, qty: oldLeft + qty, ncc: ncc || oldData.ncc || ''});
+      } else {
+        if (oldLeft > 0) t.set(oldRef, {...oldData, qty: oldLeft});
+        else t.delete(oldRef);
+        const nd = newSnap.exists() ? newSnap.data() : null;
+        t.set(newRef, {itemId: it.id, lot, exp, qty: (nd?.qty || 0) + qty, ncc: ncc || nd?.ncc || ''});
+      }
+      t.delete(oldTxRef);
+      t.set(newTxRef, {...txData(wh1, it, 'in', qty, `${lot} (${qty})`, note, after),
+        no: tx.no || '', lotId: newId, lot, exp, ncc, ts: tx.ts, editedAt: Date.now(), editedBy: auth.currentUser?.email || ''});
+    });
+  }, 'Đã sửa phiếu nhập.');
+}
+
 Object.assign(window, {login, register, logout, setWh, setTab, setQ, setFilter, doIn, doOut, destroyLot,
-  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal, exportTotalXlsx, reloadAll});
+  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal, exportTotalXlsx, reloadAll, openEditIn, saveEditIn});
 </script>
 </body>
 </html>
