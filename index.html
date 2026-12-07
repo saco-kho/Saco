@@ -178,7 +178,7 @@ const authMsg = e => ({
   'auth/email-already-in-use':'Email này đã đăng ký.', 'auth/weak-password':'Mật khẩu cần ít nhất 6 ký tự.'
 }[e.code] || 'Không thực hiện được, hãy thử lại.');
 
-let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {};
+let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [];
 
 const getAll = async ref => (await getDocs(ref)).docs.map(d => ({id: d.id, ...d.data()}));
 const byName = (a,b) => a.name.localeCompare(b.name, 'vi');
@@ -220,7 +220,22 @@ async function act(fn, okText){
     console.error(e);
     flash = {ok: false, text: errMsg(e)};
   }
-  try { await loadWh(); } catch(e) { console.error(e); }
+  try { await loadWh(); }
+  catch(e) {
+    console.error(e);
+    flash = {ok: false, text: `Đã ghi phiếu nhưng chưa tải lại được dữ liệu (${e?.code || e?.message || 'lỗi không rõ'}). Bấm Tải lại.`};
+  }
+  render();
+}
+
+async function reloadAll(){
+  try {
+    await loadBase();
+    flash = {ok: true, text: 'Đã tải lại dữ liệu.'};
+  } catch(e) {
+    console.error(e);
+    flash = {ok: false, text: `Không tải được dữ liệu (${e?.code || e?.message || 'lỗi không rõ'}).`};
+  }
   render();
 }
 
@@ -258,20 +273,26 @@ async function nextNo(t, whId, kind){
 async function loadTotals(){
   totals = {};
   perWh = {};
+  allTxs = [];
   for (const w of allowed()) {
     for (const l of await getAll(collection(db, 'warehouses', w.id, 'lots'))) {
       totals[l.itemId] = (totals[l.itemId] || 0) + l.qty;
       if (!perWh[l.itemId]) perWh[l.itemId] = {};
       perWh[l.itemId][w.id] = (perWh[l.itemId][w.id] || 0) + l.qty;
     }
+    const ts = await getAll(query(collection(db, 'warehouses', w.id, 'txs'), orderBy('ts', 'desc')));
+    for (const t of ts) allTxs.push({...t, whId: w.id});
   }
 }
 
 async function loadWh(){
-  await loadTotals();
-  if (!wh) { lots = []; txs = []; return; }
-  lots = await getAll(collection(db, 'warehouses', wh, 'lots'));
-  txs = await getAll(query(collection(db, 'warehouses', wh, 'txs'), orderBy('ts', 'desc')));
+  if (!wh) { lots = []; txs = []; }
+  else {
+    lots = await getAll(collection(db, 'warehouses', wh, 'lots'));
+    txs = await getAll(query(collection(db, 'warehouses', wh, 'txs'), orderBy('ts', 'desc')));
+  }
+  try { await loadTotals(); }
+  catch(e) { console.error(e); }
 }
 
 async function login(f){
@@ -446,12 +467,27 @@ function drawStock(kw = ''){
 
 function totalView(){
   if (!allowed().length) return noWh();
-  return `<div class="toolbar"><input placeholder="Tìm mã hoặc tên" oninput="drawTotal(this.value)"></div>
+  return `<div class="toolbar"><input placeholder="Tìm mã hoặc tên" oninput="drawTotal(this.value)"><button class="primary" onclick="exportTotalXlsx()">Xuất file Excel</button></div>
   <div class="card table-wrap"><table>
     <thead><tr><th>Mã</th><th>Tên hàng</th><th>ĐVT</th>${allowed().map(w => `<th class="num">${esc(w.name)}</th>`).join('')}<th class="num">Tổng</th></tr></thead>
     <tbody id="trows"></tbody>
   </table></div>
   <p class="hint">${isAdmin() ? 'Số liệu của tất cả kho.' : 'Số liệu của các kho bạn được xem.'}</p>`;
+}
+
+function exportTotalXlsx(){
+  if (typeof XLSX === 'undefined') return fail('Chưa tải được thư viện Excel. Kiểm tra kết nối rồi thử lại.');
+  const ws = allowed();
+  const rows = items.map(i => {
+    const r = {'Mã hàng': i.sku, 'Tên hàng': i.name, 'ĐVT': i.unit};
+    for (const w of ws) r[w.name] = (perWh[i.id] || {})[w.id] || 0;
+    r['Tổng'] = totals[i.id] || 0;
+    return r;
+  });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Tổng kho');
+  const buf = XLSX.write(wb, {bookType: 'xlsx', type: 'array'});
+  saveBlob(`tong-kho-${ymd(new Date())}.xlsx`, new Blob([buf], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
 }
 
 function drawTotal(kw = ''){
@@ -524,6 +560,8 @@ function cardView(){
   const it = itemOf(id);
   const rows = txs.filter(t => t.itemId === id).slice().reverse();
   const opts = items.map(i => `<option value="${i.id}" ${i.id === id ? 'selected' : ''}>${esc(i.sku)} · ${esc(i.name)}</option>`).join('');
+  const all = allTxs.filter(t => t.itemId === id).slice().sort((a, b) => a.ts - b.ts);
+  const perLine = allowed().map(w => `${esc(w.name)}: <b>${n((perWh[id] || {})[w.id] || 0)} ${esc(it.unit)}</b>`).join(' · ');
   return `<div class="card">
     <div class="toolbar"><input class="sq" placeholder="Tìm mã/tên" oninput="fillItems(this,'card_item',false)"><select id="card_item" onchange="setFilter(this.value)" style="flex:1">${opts}</select></div>
     <p class="hint">Tồn hiện tại tại ${esc(whName(wh))}: <b>${n(stockOf(id))} ${esc(it.unit)}</b><br>Tồn tổng ${isAdmin() ? 'tất cả kho' : 'các kho bạn được xem'}: <b>${n(totals[id] || 0)} ${esc(it.unit)}</b></p>
@@ -533,7 +571,17 @@ function cardView(){
         <td><span class="tag ${t.type}">${TYPE[t.type] || t.type}</span></td>
         <td class="num">${['in','chuyen_den'].includes(t.type) ? '+' : '−'}${n(t.qty)}</td>
         <td class="num">${n(t.after)}</td><td>${esc(t.alloc)}</td><td>${esc(t.note)}</td><td>${esc(t.by)}</td></tr>`).join('')}</tbody>
-    </table></div>` : '<p class="empty">Chưa có phát sinh nào.</p>'}
+    </table></div>` : '<p class="empty">Kho này chưa có phát sinh nào cho mặt hàng này.</p>'}
+  </div>
+  <div class="card"><h2>Thẻ kho tất cả kho</h2>
+    <p class="hint">Tồn theo từng kho: ${perLine || '—'}</p>
+    ${all.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>Thời gian</th><th>Kho</th><th>Loại</th><th class="num">Số lượng</th><th class="num">Tồn sau (kho đó)</th><th>Số phiếu</th><th>Số lô</th><th>Ghi chú</th></tr></thead>
+      <tbody>${all.map(t => `<tr><td>${fmtTime(t.ts)}</td><td>${esc(whName(t.whId))}</td>
+        <td><span class="tag ${t.type}">${TYPE[t.type] || t.type}</span></td>
+        <td class="num">${['in','chuyen_den'].includes(t.type) ? '+' : '−'}${n(t.qty)}</td>
+        <td class="num">${n(t.after)}</td><td>${esc(t.no || '')}</td><td>${esc(t.alloc)}</td><td>${esc(t.note)}</td></tr>`).join('')}</tbody>
+    </table></div>` : '<p class="empty">Chưa có phát sinh nào cho mặt hàng này ở các kho.</p>'}
   </div>`;
 }
 
@@ -611,6 +659,7 @@ function appView(){
       ${ok.length ? ok.map(w => `<option value="${w.id}" ${w.id === wh ? 'selected' : ''}>${esc(w.name)}</option>`).join('') : '<option>Chưa được phân kho</option>'}
     </select>
     <span class="hint">${esc(auth.currentUser?.email || '')} · ${ROLE[me.role] || ''}</span>
+    <button class="ghost" onclick="reloadAll()" style="color:#fff;border-color:#5B6673">Tải lại</button>
     <button class="ghost" onclick="logout()" style="color:#fff;border-color:#5B6673">Đăng xuất</button>
   </div>
   <nav>${tabs.map(([k,l]) => `<button class="${k === tab ? 'on' : ''}" onclick="setTab('${k}')">${l}</button>`).join('')}</nav>
@@ -1072,7 +1121,7 @@ function saveOx(){
 }
 
 Object.assign(window, {login, register, logout, setWh, setTab, setQ, setFilter, doIn, doOut, destroyLot,
-  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal});
+  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal, exportTotalXlsx, reloadAll});
 </script>
 </body>
 </html>
