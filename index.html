@@ -82,6 +82,7 @@ dialog::backdrop{background:rgba(22,32,43,.5)}
 .ln{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .ln select{flex:1}
 .ln input{width:80px}
+.ln .sq,.sq{width:120px}
 @media(max-width:900px){.grid3{grid-template-columns:1fr}}
 @media(max-width:600px){.form-grid{grid-template-columns:1fr}}
 </style>
@@ -146,7 +147,7 @@ const COMPANIES = {
 };
 const savedPi = (() => { try { return JSON.parse(localStorage.getItem('kho-pi') || '{}'); } catch(e) { return {}; } })();
 let pi = {co:'sacophar', sh:'', kh:'', nh:'', ph:'', ...savedPi};
-let ox = {rcv:'', rcvAddr:'', rcvMst:'', rcvEmail:'', rcvPh:'', why:'Xuất bán'};
+let ox = {rcv:'', rcvAddr:'', rcvMst:'', rcvEmail:'', rcvPh:'', why:'Xuất bán', ...(() => { try { return JSON.parse(localStorage.getItem('kho-ox') || '{}'); } catch(e) { return {}; } })()};
 let outLines = [{item:'', lot:'', qty:''}];
 let trLines = [{item:'', lot:'', qty:''}];
 const $ = id => document.getElementById(id);
@@ -170,14 +171,14 @@ const allowed = () => isAdmin() ? whs : whs.filter(w => (me?.warehouses || []).i
 const isAdmin = () => me?.role === 'admin';
 const canKeepWh = id => isAdmin() || (me?.role === 'keeper' && (me.warehouses || []).includes(id));
 const canKeepHere = () => !!wh && canKeepWh(wh);
-const errMsg = e => e?.code === 'permission-denied' ? 'Bạn không có quyền thực hiện thao tác này.' : 'Thao tác không thành công. Hãy thử lại.';
+const errMsg = e => e?.code === 'permission-denied' ? 'Bạn không có quyền thực hiện thao tác này (kiểm tra quy tắc Firestore đã được publish).' : `Thao tác không thành công (${e?.code || e?.message || 'lỗi không rõ'}). Hãy thử lại.`;
 const authMsg = e => ({
   'auth/invalid-credential':'Email hoặc mật khẩu không đúng.', 'auth/user-not-found':'Email hoặc mật khẩu không đúng.',
   'auth/wrong-password':'Email hoặc mật khẩu không đúng.', 'auth/invalid-email':'Email không hợp lệ.',
   'auth/email-already-in-use':'Email này đã đăng ký.', 'auth/weak-password':'Mật khẩu cần ít nhất 6 ký tự.'
 }[e.code] || 'Không thực hiện được, hãy thử lại.');
 
-let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {};
+let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {};
 
 const getAll = async ref => (await getDocs(ref)).docs.map(d => ({id: d.id, ...d.data()}));
 const byName = (a,b) => a.name.localeCompare(b.name, 'vi');
@@ -213,13 +214,13 @@ function applyAllocs(batch, whId, allocs){
 async function act(fn, okText){
   try {
     await fn();
-    await loadWh();
-    flash = {ok:true, text:okText};
+    flash = {ok: true, text: okText};
     justDid = true;
   } catch(e) {
     console.error(e);
-    flash = {ok:false, text:errMsg(e)};
+    flash = {ok: false, text: errMsg(e)};
   }
+  try { await loadWh(); } catch(e) { console.error(e); }
   render();
 }
 
@@ -256,9 +257,12 @@ async function nextNo(t, whId, kind){
 
 async function loadTotals(){
   totals = {};
+  perWh = {};
   for (const w of allowed()) {
     for (const l of await getAll(collection(db, 'warehouses', w.id, 'lots'))) {
       totals[l.itemId] = (totals[l.itemId] || 0) + l.qty;
+      if (!perWh[l.itemId]) perWh[l.itemId] = {};
+      perWh[l.itemId][w.id] = (perWh[l.itemId][w.id] || 0) + l.qty;
     }
   }
 }
@@ -418,16 +422,49 @@ const flashHtml = () => flash ? `<p class="${flash.ok ? 'ok' : 'err'}">${esc(fla
 
 function stockView(){
   if (!wh) return noWh();
-  const rows = [...lots].sort((a,b) => a.exp.localeCompare(b.exp));
-  if (!rows.length) return '<div class="card"><p class="empty">Kho này chưa có lô hàng nào.</p></div>';
-  return `<div class="card table-wrap"><table>
+  return `<div class="toolbar"><input placeholder="Tìm mã hoặc tên" oninput="drawStock(this.value)"></div>
+  <div class="card table-wrap"><table>
     <thead><tr><th>Hàng hóa</th><th>Số lô</th><th>Hạn dùng</th><th>Trạng thái</th><th class="num">Số lượng</th><th>Nhà cung cấp</th><th></th></tr></thead>
-    <tbody>${rows.map(l => {
-      const it = itemOf(l.itemId), expired = dayDiff(l.exp) < 0;
-      return `<tr class="${expired ? 'low' : ''}"><td>${esc(it.name)}</td><td>${esc(l.lot)}</td><td>${fmtDate(l.exp)}</td>
-        <td>${expBadge(l.exp)}</td><td class="num">${n(l.qty)} ${esc(it.unit)}</td><td>${esc(l.ncc || '')}</td>
-        <td>${expired && canKeepHere() ? `<div class="actions"><button class="ghost danger" onclick="destroyLot('${l.id}')">Hủy lô</button></div>` : ''}</td></tr>`;
-    }).join('')}</tbody></table></div>`;
+    <tbody id="srows"></tbody>
+  </table></div>`;
+}
+
+function drawStock(kw = ''){
+  const el = $('srows');
+  if (!el) return;
+  const k = (kw || '').trim().toLowerCase();
+  const rows = [...lots]
+    .filter(l => { const it = itemOf(l.itemId); return !k || (it.sku + ' ' + it.name).toLowerCase().includes(k); })
+    .sort((a, b) => a.exp.localeCompare(b.exp));
+  el.innerHTML = rows.length ? rows.map(l => {
+    const it = itemOf(l.itemId), expired = dayDiff(l.exp) < 0;
+    return `<tr class="${expired ? 'low' : ''}"><td>${esc(it.name)}</td><td>${esc(l.lot)}</td><td>${fmtDate(l.exp)}</td>
+      <td>${expBadge(l.exp)}</td><td class="num">${n(l.qty)} ${esc(it.unit)}</td><td>${esc(l.ncc || '')}</td>
+      <td>${expired && canKeepHere() ? `<div class="actions"><button class="ghost danger" onclick="destroyLot('${l.id}')">Hủy lô</button></div>` : ''}</td></tr>`;
+  }).join('') : '<tr><td colspan="7" class="empty">Không có lô phù hợp.</td></tr>';
+}
+
+function totalView(){
+  if (!allowed().length) return noWh();
+  return `<div class="toolbar"><input placeholder="Tìm mã hoặc tên" oninput="drawTotal(this.value)"></div>
+  <div class="card table-wrap"><table>
+    <thead><tr><th>Mã</th><th>Tên hàng</th><th>ĐVT</th>${allowed().map(w => `<th class="num">${esc(w.name)}</th>`).join('')}<th class="num">Tổng</th></tr></thead>
+    <tbody id="trows"></tbody>
+  </table></div>
+  <p class="hint">${isAdmin() ? 'Số liệu của tất cả kho.' : 'Số liệu của các kho bạn được xem.'}</p>`;
+}
+
+function drawTotal(kw = ''){
+  const el = $('trows');
+  if (!el) return;
+  const k = (kw || '').trim().toLowerCase();
+  const ws = allowed();
+  const list = items.filter(i => !k || (i.sku + ' ' + i.name).toLowerCase().includes(k));
+  el.innerHTML = list.length ? list.map(i => `<tr>
+    <td>${esc(i.sku)}</td><td>${esc(i.name)}</td><td>${esc(i.unit)}</td>
+    ${ws.map(w => `<td class="num">${n((perWh[i.id] || {})[w.id] || 0)}</td>`).join('')}
+    <td class="num"><b>${n(totals[i.id] || 0)}</b></td></tr>`).join('')
+    : `<tr><td colspan="${ws.length + 4}" class="empty">Không có hàng hóa phù hợp.</td></tr>`;
 }
 
 function ioView(){
@@ -443,7 +480,8 @@ function ioView(){
 function inCard(opts){
   return `<div class="card"><h2>Nhập kho</h2>
     <form class="stack" onsubmit="event.preventDefault();doIn(this)">
-      <label>Mặt hàng<select name="item">${opts}</select></label>
+      <label>Tìm hàng (mã hoặc tên)<input oninput="fillItems(this,'in_item',true)"></label>
+      <label>Mặt hàng<select name="item" id="in_item">${opts}</select></label>
       <label>Số lô<input name="lot" required></label>
       <label>Hạn sử dụng<input name="exp" type="date" required></label>
       <label>Số lượng<input name="qty" type="number" min="1" required></label>
@@ -458,10 +496,8 @@ function trCard(opts, toOpts){
     const its = l.item ? lots.filter(x => x.itemId === l.item && x.qty > 0 && dayDiff(x.exp) > 0).sort((a, b) => a.exp.localeCompare(b.exp)) : [];
     const unit = itemOf(l.item).unit || '';
     return `<div class="ln">
-      <select onchange="pickTrItem(${i},this.value)">
-        <option value="">-- Chọn hàng --</option>
-        ${items.map(it => `<option value="${it.id}" ${it.id === l.item ? 'selected' : ''}>${esc(it.sku)} · ${esc(it.name)}</option>`).join('')}
-      </select>
+      <input class="sq" placeholder="Tìm mã/tên" oninput="fillItems(this,'ts_${i}',false)">
+      <select id="ts_${i}" onchange="pickTrItem(${i},this.value)">${itemOpts('', l.item, false)}</select>
       <select onchange="setTrLine(${i},'lot',this.value)" ${l.item ? '' : 'disabled'}>
         <option value="">-- Chọn lô --</option>
         ${its.map(x => `<option value="${x.id}" ${x.id === l.lot ? 'selected' : ''}>Lô ${esc(x.lot)} · HSD ${fmtDate(x.exp)} · còn ${n(x.qty)} ${esc(unit)}</option>`).join('')}
@@ -474,7 +510,7 @@ function trCard(opts, toOpts){
     <form class="stack" onsubmit="event.preventDefault();doTransferMulti(this)">
       <label>Kho đích<select name="to">${toOpts}</select></label>
       <label>Ghi chú<input name="note"></label>
-      <p class="hint">Mỗi dòng là một lô: chọn hàng, chọn lô, nhập số lượng. Tồn trừ ở kho này và cộng ở kho đích, cùng lúc.</p>
+      <p class="hint">Mỗi dòng là một lô: tìm và chọn hàng, chọn lô, nhập số lượng. Tồn trừ ở kho này và cộng ở kho đích, cùng lúc.</p>
       ${rows}
       <button type="button" class="ghost" onclick="addTrLine()">+ Thêm dòng</button>
       <button class="primary">Ghi phiếu chuyển</button>
@@ -489,7 +525,7 @@ function cardView(){
   const rows = txs.filter(t => t.itemId === id).slice().reverse();
   const opts = items.map(i => `<option value="${i.id}" ${i.id === id ? 'selected' : ''}>${esc(i.sku)} · ${esc(i.name)}</option>`).join('');
   return `<div class="card">
-    <div class="toolbar"><select onchange="setFilter(this.value)" style="flex:1">${opts}</select></div>
+    <div class="toolbar"><input class="sq" placeholder="Tìm mã/tên" oninput="fillItems(this,'card_item',false)"><select id="card_item" onchange="setFilter(this.value)" style="flex:1">${opts}</select></div>
     <p class="hint">Tồn hiện tại tại ${esc(whName(wh))}: <b>${n(stockOf(id))} ${esc(it.unit)}</b><br>Tồn tổng ${isAdmin() ? 'tất cả kho' : 'các kho bạn được xem'}: <b>${n(totals[id] || 0)} ${esc(it.unit)}</b></p>
     ${rows.length ? `<div class="table-wrap"><table>
       <thead><tr><th>Thời gian</th><th>Loại</th><th class="num">Số lượng</th><th class="num">Tồn sau</th><th>Số lô</th><th>Ghi chú</th><th>Người thực hiện</th></tr></thead>
@@ -568,8 +604,8 @@ function adminView(){
 
 function appView(){
   const ok = allowed();
-  const tabs = [['stock','Tồn theo lô'],['in','Nhập kho'],['out','Xuất kho'],['tr','Chuyển kho'],['card','Thẻ kho'],['log','Lịch sử'],['items','Hàng hóa'], ...(isAdmin() ? [['admin','Quản trị']] : [])];
-  const views = {stock: stockView, in: ioView, out: ioView, tr: ioView, card: cardView, log: logView, items: itemsView, admin: adminView};
+  const tabs = [['stock','Tồn theo lô'],['total','Tổng kho'],['in','Nhập kho'],['out','Xuất kho'],['tr','Chuyển kho'],['card','Thẻ kho'],['log','Lịch sử'],['items','Hàng hóa'], ...(isAdmin() ? [['admin','Quản trị']] : [])];
+  const views = {stock: stockView, total: totalView, in: ioView, out: ioView, tr: ioView, card: cardView, log: logView, items: itemsView, admin: adminView};
   return `<div class="top">
     <select onchange="setWh(this.value)" ${ok.length ? '' : 'disabled'} aria-label="Chọn kho">
       ${ok.length ? ok.map(w => `<option value="${w.id}" ${w.id === wh ? 'selected' : ''}>${esc(w.name)}</option>`).join('') : '<option>Chưa được phân kho</option>'}
@@ -607,6 +643,8 @@ function render(){
   if (screen === 'pending') { root.innerHTML = pendingView(); return; }
   root.innerHTML = appView();
   if (tab === 'items') drawItems();
+  if (tab === 'stock') drawStock('');
+  if (tab === 'total') drawTotal('');
 }
 
 function saveBlob(name, blob){
@@ -753,10 +791,8 @@ function outCard(){
     const its = l.item ? lots.filter(x => x.itemId === l.item && x.qty > 0 && dayDiff(x.exp) > 0).sort((a, b) => a.exp.localeCompare(b.exp)) : [];
     const unit = itemOf(l.item).unit || '';
     return `<div class="ln">
-      <select onchange="pickItem(${i},this.value)">
-        <option value="">-- Chọn hàng --</option>
-        ${items.map(it => `<option value="${it.id}" ${it.id === l.item ? 'selected' : ''}>${esc(it.sku)} · ${esc(it.name)}</option>`).join('')}
-      </select>
+      <input class="sq" placeholder="Tìm mã/tên" oninput="fillItems(this,'os_${i}',false)">
+      <select id="os_${i}" onchange="pickItem(${i},this.value)">${itemOpts('', l.item, false)}</select>
       <select onchange="setLine(${i},'lot',this.value)" ${l.item ? '' : 'disabled'}>
         <option value="">-- Chọn lô --</option>
         ${its.map(x => `<option value="${x.id}" ${x.id === l.lot ? 'selected' : ''}>Lô ${esc(x.lot)} · HSD ${fmtDate(x.exp)} · còn ${n(x.qty)} ${esc(unit)}</option>`).join('')}
@@ -783,7 +819,7 @@ function outCard(){
       <label>Email người nhận<input value="${esc(ox.rcvEmail)}" oninput="setOx('rcvEmail',this.value)"></label>
       <label>Điện thoại người nhận<input value="${esc(ox.rcvPh)}" oninput="setOx('rcvPh',this.value)"></label>
       <label>Lý do xuất kho<input value="${esc(ox.why)}" oninput="setOx('why',this.value)"></label>
-      <p class="hint">Mỗi dòng là một lô: chọn hàng, chọn lô, nhập số lượng. Muốn xuất nhiều lô của cùng một hàng, thêm nhiều dòng.</p>
+      <p class="hint">Mỗi dòng là một lô: tìm và chọn hàng, chọn lô, nhập số lượng.</p>
       ${rows}
       <button type="button" class="ghost" onclick="addLine()">+ Thêm dòng</button>
       <button class="primary">Ghi phiếu xuất</button>
@@ -795,6 +831,7 @@ function pickRecipient(k){
   const c = COMPANIES[k];
   if (!c) return;
   ox.rcv = c.name; ox.rcvAddr = c.addr; ox.rcvMst = c.mst; ox.rcvEmail = c.email; ox.rcvPh = c.phone;
+  saveOx();
   render();
 }
 
@@ -808,7 +845,7 @@ function setPi(k, v){
   pi[k] = v;
   try { localStorage.setItem('kho-pi', JSON.stringify(pi)); } catch(e) {}
 }
-function setOx(k, v){ ox[k] = v; }
+function setOx(k, v){ ox[k] = v; saveOx(); }
 function setLine(i, k, v){ outLines[i][k] = v; }
 function addLine(){ outLines.push({item:'', lot:'', qty:''}); render(); }
 function delLine(i){ outLines.splice(i, 1); render(); }
@@ -1017,8 +1054,25 @@ function printTransfer(key){
   window.print();
 }
 
+function itemOpts(kw, cur, withStock){
+  const k = (kw || '').trim().toLowerCase();
+  return '<option value="">-- Chọn hàng --</option>' + items
+    .filter(i => i.id === cur || !k || (i.sku + ' ' + i.name).toLowerCase().includes(k))
+    .map(i => `<option value="${i.id}" ${i.id === cur ? 'selected' : ''}>${esc(i.sku)} · ${esc(i.name)}${withStock ? ` (tồn ${n(stockOf(i.id))} ${esc(i.unit)})` : ''}</option>`)
+    .join('');
+}
+
+function fillItems(inp, selId, withStock){
+  const s = $(selId);
+  if (s) s.innerHTML = itemOpts(inp.value, s.value, withStock);
+}
+
+function saveOx(){
+  try { localStorage.setItem('kho-ox', JSON.stringify(ox)); } catch(e) {}
+}
+
 Object.assign(window, {login, register, logout, setWh, setTab, setQ, setFilter, doIn, doOut, destroyLot,
-  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer});
+  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal});
 </script>
 </body>
 </html>
