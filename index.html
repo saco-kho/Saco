@@ -171,7 +171,7 @@ const allowed = () => isAdmin() ? whs : whs.filter(w => (me?.warehouses || []).i
 const isAdmin = () => me?.role === 'admin';
 const canKeepWh = id => isAdmin() || (me?.role === 'keeper' && (me.warehouses || []).includes(id));
 const canKeepHere = () => !!wh && canKeepWh(wh);
-const errMsg = e => e?.code === 'permission-denied' ? 'Bạn không có quyền thực hiện thao tác này (kiểm tra quy tắc Firestore đã được publish).' : `Thao tác không thành công (${e?.code || e?.message || 'lỗi không rõ'}). Hãy thử lại.`;
+const errMsg = e => e?.code === 'permission-denied' ? 'Bạn không có quyền thực hiện thao tác này (kiểm tra quy tắc Firestore đã được publish).' : `Thao tác không thành công: ${e?.code || 'lỗi'}${e?.message ? ' – ' + e.message : ''}`;
 const authMsg = e => ({
   'auth/invalid-credential':'Email hoặc mật khẩu không đúng.', 'auth/user-not-found':'Email hoặc mật khẩu không đúng.',
   'auth/wrong-password':'Email hoặc mật khẩu không đúng.', 'auth/invalid-email':'Email không hợp lệ.',
@@ -912,7 +912,7 @@ async function doOutMulti(){
     used[r.lot.id] = (used[r.lot.id] || 0) + r.qty;
     if (used[r.lot.id] > r.lot.qty) return fail(`Lô ${r.lot.lot}: chỉ còn ${n(r.lot.qty)}, đang xuất ${n(used[r.lot.id])}.`);
   }
-  let noOut = '';
+  let noOut = '', committed = false;
   await act(async () => {
     await runTransaction(db, async t => {
       noOut = await nextNo(t, wh, 'PX');
@@ -933,9 +933,10 @@ async function doOutMulti(){
         });
       }
     });
+    committed = true;
     outLines = [{item:'', lot:'', qty:''}];
   }, 'Đã ghi phiếu xuất.');
-  if (noOut) { flash = {ok: true, text: `Đã ghi phiếu xuất ${noOut}.`}; render(); }
+  if (committed) { flash = {ok: true, text: `Đã ghi phiếu xuất ${noOut}.`}; render(); }
 }
 
 function printExport(key){
@@ -1036,7 +1037,7 @@ async function doTransferMulti(f){
     if (!tgt[tid]) tgt[tid] = {itemId: r.it.id, lot: r.lot.lot, exp: r.lot.exp, ncc: r.lot.ncc || '', add: 0, base: toLots.find(x => x.id === tid)?.qty || 0};
     tgt[tid].add += r.qty;
   }
-  let noCd = '';
+  let noCd = '', committed = false;
   await act(async () => {
     await runTransaction(db, async t => {
       noCd = await nextNo(t, wh, 'CD');
@@ -1063,9 +1064,10 @@ async function doTransferMulti(f){
         t.set(doc(collection(db, 'warehouses', to, 'txs')), {...txData(to, it, 'chuyen_den', r.qty, alloc, note, tgtRun[it.id]), no: noCn, parts, peer: whName(wh)});
       }
     });
+    committed = true;
     trLines = [{item:'', lot:'', qty:''}];
   }, 'Đã ghi phiếu chuyển.');
-  if (noCd) { flash = {ok: true, text: `Đã ghi phiếu chuyển ${noCd}.`}; render(); }
+  if (committed) { flash = {ok: true, text: `Đã ghi phiếu chuyển ${noCd}.`}; render(); }
 }
 
 function printTransfer(key){
