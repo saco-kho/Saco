@@ -1040,8 +1040,9 @@ async function doTransferMulti(f){
   let noCd = '', committed = false;
   await act(async () => {
     await runTransaction(db, async t => {
-      noCd = await nextNo(t, wh, 'CD');
-      const noCn = await nextNo(t, to, 'CN');
+      const nums = await reserveNos(t, [[wh, 'CD'], [to, 'CN']]);
+      noCd = nums[0];
+      const noCn = nums[1];
       for (const id of Object.keys(used)) {
         const l = lots.find(x => x.id === id), rest = l.qty - used[id], ref = doc(db, 'warehouses', wh, 'lots', id);
         if (rest > 0) t.set(ref, {itemId: l.itemId, lot: l.lot, exp: l.exp, qty: rest, ncc: l.ncc || ''});
@@ -1120,6 +1121,17 @@ function fillItems(inp, selId, withStock){
 
 function saveOx(){
   try { localStorage.setItem('kho-ox', JSON.stringify(ox)); } catch(e) {}
+}
+
+async function reserveNos(t, list){
+  const refs = list.map(([w, k]) => doc(db, 'warehouses', w, 'counters', k));
+  const snaps = [];
+  for (const r of refs) snaps.push(await t.get(r));
+  return list.map(([w, k], i) => {
+    const n0 = snaps[i].exists() ? (snaps[i].data().n || 0) : 0;
+    t.set(refs[i], {n: n0 + 1});
+    return `${k}-${String(n0 + 1).padStart(5, '0')}`;
+  });
 }
 
 Object.assign(window, {login, register, logout, setWh, setTab, setQ, setFilter, doIn, doOut, destroyLot,
