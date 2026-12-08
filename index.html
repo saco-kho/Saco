@@ -92,6 +92,24 @@ dialog::backdrop{background:rgba(22,32,43,.5)}
 
 <div id="slip"></div>
 
+<dialog id="coDlg">
+  <form id="coForm" onsubmit="saveCompany(event)">
+    <h2>Thêm công ty</h2>
+    <div class="form-grid">
+      <label class="full">Tên công ty<input name="cname" required></label>
+      <label>Mã số thuế<input name="mst"></label>
+      <label>Email<input name="email"></label>
+      <label class="full">Địa chỉ<input name="addr"></label>
+      <label>Điện thoại<input name="phone"></label>
+    </div>
+    <p class="err" id="errCo"></p>
+    <div class="dlg-actions">
+      <button type="button" class="ghost" onclick="document.getElementById('coDlg').close()">Hủy</button>
+      <button class="primary" type="submit">Lưu</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="editDlg">
   <form id="editForm" onsubmit="saveEditIn(event)">
     <h2>Sửa phiếu nhập</h2>
@@ -199,7 +217,7 @@ const authMsg = e => ({
   'auth/email-already-in-use':'Email này đã đăng ký.', 'auth/weak-password':'Mật khẩu cần ít nhất 6 ký tự.'
 }[e.code] || 'Không thực hiện được, hãy thử lại.');
 
-let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [], editTxId = '';
+let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [], editTxId = '', customCo = {}, logWh = '', coTarget = '';
 
 const getAll = async ref => (await getDocs(ref)).docs.map(d => ({id: d.id, ...d.data()}));
 const byName = (a,b) => a.name.localeCompare(b.name, 'vi');
@@ -278,6 +296,7 @@ onAuthStateChanged(auth, async u => {
 async function loadBase(){
   items = (await getAll(collection(db, 'items'))).sort(byName);
   whs = (await getAll(collection(db, 'warehouses'))).sort(byName);
+  await loadCompanies();
   users = isAdmin() ? await getAll(collection(db, 'users')) : [];
   if (!allowed().some(w => w.id === wh)) wh = allowed()[0]?.id || '';
   await loadWh();
@@ -466,7 +485,7 @@ function stockView(){
   if (!wh) return noWh();
   return `<div class="toolbar"><input placeholder="Tìm mã hoặc tên" oninput="drawStock(this.value)"></div>
   <div class="card table-wrap"><table>
-    <thead><tr><th>Hàng hóa</th><th>Số lô</th><th>Hạn dùng</th><th>Trạng thái</th><th class="num">Số lượng</th><th>Nhà cung cấp</th><th></th></tr></thead>
+    <thead><tr><th>Mã</th><th>Hàng hóa</th><th>Số lô</th><th>Hạn dùng</th><th>Trạng thái</th><th class="num">Số lượng</th><th>Nhà cung cấp</th><th></th></tr></thead>
     <tbody id="srows"></tbody>
   </table></div>`;
 }
@@ -480,10 +499,10 @@ function drawStock(kw = ''){
     .sort((a, b) => a.exp.localeCompare(b.exp));
   el.innerHTML = rows.length ? rows.map(l => {
     const it = itemOf(l.itemId), expired = dayDiff(l.exp) < 0;
-    return `<tr class="${expired ? 'low' : ''}"><td>${esc(it.name)}</td><td>${esc(l.lot)}</td><td>${fmtDate(l.exp)}</td>
+    return `<tr class="${expired ? 'low' : ''}"><td>${esc(it.sku)}</td><td>${esc(it.name)}</td><td>${esc(l.lot)}</td><td>${fmtDate(l.exp)}</td>
       <td>${expBadge(l.exp)}</td><td class="num">${n(l.qty)} ${esc(it.unit)}</td><td>${esc(l.ncc || '')}</td>
       <td>${expired && canKeepHere() ? `<div class="actions"><button class="ghost danger" onclick="destroyLot('${l.id}')">Hủy lô</button></div>` : ''}</td></tr>`;
-  }).join('') : '<tr><td colspan="7" class="empty">Không có lô phù hợp.</td></tr>';
+  }).join('') : '<tr><td colspan="8" class="empty">Không có lô phù hợp.</td></tr>';
 }
 
 function totalView(){
@@ -607,14 +626,19 @@ function cardView(){
 }
 
 function logView(){
-  if (!wh) return noWh();
-  if (!txs.length) return '<div class="card"><p class="empty">Chưa có phiếu nào.</p></div>';
-  return `<div class="card table-wrap"><table>
-    <thead><tr><th>Thời gian</th><th>Mã</th><th>Tên hàng</th><th>Loại</th><th class="num">Số lượng</th><th>Số lô</th><th class="num">Tồn sau</th><th>Ghi chú</th><th>Người thực hiện</th><th></th></tr></thead>
-    <tbody>${txs.map((t, i) => `<tr><td>${fmtTime(t.ts)}</td><td>${esc(t.sku)}</td><td>${esc(t.name)}</td>
+  const sel = logWh || wh;
+  const list = (sel === 'ALL' ? allTxs : allTxs.filter(t => t.whId === sel)).slice().sort((a, b) => b.ts - a.ts);
+  const opts = `<option value="ALL" ${sel === 'ALL' ? 'selected' : ''}>Tổng kho (tất cả kho)</option>`
+    + allowed().map(w => `<option value="${w.id}" ${w.id === sel ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+  const head = `<div class="toolbar"><select onchange="setLogWh(this.value)">${opts}</select></div>`;
+  if (!list.length) return head + '<div class="card"><p class="empty">Chưa có phiếu nào.</p></div>';
+  return head + `<div class="card table-wrap"><table>
+    <thead><tr><th>Thời gian</th><th>Kho</th><th>Mã</th><th>Tên hàng</th><th>Loại</th><th class="num">Số lượng</th><th>Số lô</th><th class="num">Tồn sau</th><th>Ghi chú</th><th>Người thực hiện</th><th></th></tr></thead>
+    <tbody>${list.map(t => `<tr><td>${fmtTime(t.ts)}</td><td>${esc(whName(t.whId || t.wh))}</td><td>${esc(t.sku)}</td><td>${esc(t.name)}</td>
       <td><span class="tag ${t.type}">${TYPE[t.type] || t.type}</span></td>
       <td class="num">${['in','chuyen_den'].includes(t.type) ? '+' : '−'}${n(t.qty)} ${esc(t.unit)}</td>
-      <td>${esc(t.alloc)}</td><td class="num">${n(t.after)}</td><td>${esc(t.note)}</td><td>${esc(t.by)}</td><td><div class="actions"><button class="ghost" onclick="printTx(${i})">In</button>${t.type === 'in' && isAdmin() ? `<button class="ghost" onclick="openEditIn('${t.id}')">Sửa</button>` : ''}</div></td></tr>`).join('')}</tbody>
+      <td>${esc(t.alloc)}</td><td class="num">${n(t.after)}</td><td>${esc(t.note)}</td><td>${esc(t.by)}</td>
+      <td><div class="actions"><button class="ghost" onclick="printTx('${t.id}')">In</button>${t.type === 'in' && isAdmin() && t.wh === wh ? `<button class="ghost" onclick="openEditIn('${t.id}')">Sửa</button>` : ''}</div></td></tr>`).join('')}</tbody>
   </table></div>`;
 }
 
@@ -830,7 +854,7 @@ function printBtn(){
 }
 
 function printTx(i){
-  const t = txs[i];
+  const t = typeof i === 'string' ? (allTxs.find(x => x.id === i) || txs.find(x => x.id === i)) : txs[i];
   if (!t) return;
   if (t.type === 'out') return printExport(t.no || t.id);
   if (t.type === 'chuyen_di' || t.type === 'chuyen_den') return printTransfer(t.no || t.id);
@@ -871,11 +895,12 @@ function outCard(){
       <button type="button" class="ghost danger" onclick="delLine(${i})" ${outLines.length < 2 ? 'disabled' : ''}>×</button>
     </div>`;
   }).join('');
-  const companies = Object.entries(COMPANIES);
+  const companies = Object.entries(allCompanies());
   const sel = (cur) => companies.map(([k, c]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   return `<div class="card"><h2>Xuất kho</h2>
     <div class="stack">
       <label>Công ty giao hàng (in trên phiếu)<select onchange="setPi('co',this.value)">${sel(pi.co)}</select></label>
+      <button type="button" class="ghost" onclick="openCo('pi')">+ Thêm công ty giao hàng</button>
       <label>Số hóa đơn<input value="${esc(pi.sh)}" oninput="setPi('sh',this.value)"></label>
       <label>Ký hiệu hóa đơn<input value="${esc(pi.kh)}" oninput="setPi('kh',this.value)"></label>
       <label>Ngày hóa đơn (dd/mm/yyyy)<input value="${pi.nh ? fmtDate(pi.nh) : ''}" placeholder="dd/mm/yyyy" onchange="setPi('nh', parseVN(this.value) || '')"></label>
@@ -883,6 +908,7 @@ function outCard(){
     <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
     <form class="stack" onsubmit="event.preventDefault();doOutMulti()">
       <label>Công ty nhận hàng (điền tự động)<select onchange="pickRecipient(this.value)"><option value="">-- Chọn công ty --</option>${sel('')}</select></label>
+      <button type="button" class="ghost" onclick="openCo('rcv')">+ Thêm công ty nhận hàng</button>
       <label>Người nhận hàng<input value="${esc(ox.rcv)}" oninput="setOx('rcv',this.value)" required></label>
       <label>Địa chỉ người nhận<input value="${esc(ox.rcvAddr)}" oninput="setOx('rcvAddr',this.value)"></label>
       <label>Mã số thuế người nhận<input value="${esc(ox.rcvMst)}" oninput="setOx('rcvMst',this.value)"></label>
@@ -898,7 +924,7 @@ function outCard(){
 }
 
 function pickRecipient(k){
-  const c = COMPANIES[k];
+  const c = allCompanies()[k];
   if (!c) return;
   ox.rcv = c.name; ox.rcvAddr = c.addr; ox.rcvMst = c.mst; ox.rcvEmail = c.email; ox.rcvPh = c.phone;
   saveOx();
@@ -961,9 +987,9 @@ async function doOutMulti(){
 }
 
 function printExport(key){
-  const rows = txs.filter(x => x.type === 'out' && (x.no || x.id) === key).slice().reverse();
+  const rows = allTxs.filter(x => x.type === 'out' && (x.no || x.id) === key && x.wh).slice().reverse();
   if (!rows.length) return;
-  const h = rows[0], co = COMPANIES[pi.co] || COMPANIES.sacophar;
+  const h = rows[0], co = allCompanies()[pi.co] || COMPANIES.sacophar;
   const d = new Date(h.ts);
   const ngay = `ngày ${z(d.getDate())} tháng ${z(d.getMonth() + 1)} năm ${d.getFullYear()}`;
   const hd = `<div class="hdinv">Số hóa đơn: <b>${esc(pi.sh)}</b><br>Ký hiệu hóa đơn: <b>${esc(pi.kh)}</b><br>Ngày hóa đơn: <b>${pi.nh ? fmtDate(pi.nh) : ''}</b></div>`;
@@ -1093,7 +1119,7 @@ async function doTransferMulti(f){
 }
 
 function printTransfer(key){
-  const rows = txs.filter(x => (x.type === 'chuyen_di' || x.type === 'chuyen_den') && (x.no || x.id) === key).slice().reverse();
+  const rows = allTxs.filter(x => (x.type === 'chuyen_di' || x.type === 'chuyen_den') && (x.no || x.id) === key).slice().reverse();
   if (!rows.length) return;
   const h = rows[0], isOut = h.type === 'chuyen_di';
   const from = isOut ? whName(h.wh) : (h.peer || ''), to = isOut ? (h.peer || '') : whName(h.wh);
@@ -1238,8 +1264,44 @@ async function saveEditIn(e){
   }, 'Đã sửa phiếu nhập.');
 }
 
+function allCompanies(){ return {...COMPANIES, ...customCo}; }
+
+async function loadCompanies(){
+  customCo = {};
+  for (const c of await getAll(collection(db, 'companies'))) customCo[c.id] = c;
+}
+
+function openCo(target){
+  coTarget = target;
+  $('coForm').reset();
+  $('errCo').textContent = '';
+  $('coDlg').showModal();
+}
+
+async function saveCompany(e){
+  e.preventDefault();
+  const f = e.target, name = f.cname.value.trim();
+  if (!name) return $('errCo').textContent = 'Nhập tên công ty.';
+  const data = {name, mst: f.mst.value.trim(), addr: f.addr.value.trim(), email: f.email.value.trim(), phone: f.phone.value.trim()};
+  try {
+    const ref = await addDoc(collection(db, 'companies'), data);
+    await loadCompanies();
+    if (coTarget === 'pi') setPi('co', ref.id);
+    else pickRecipient(ref.id);
+    $('coDlg').close();
+    flash = {ok: true, text: `Đã thêm ${name}.`};
+  } catch(err) {
+    console.error(err);
+    $('errCo').textContent = errMsg(err);
+    return;
+  }
+  render();
+}
+
+function setLogWh(v){ logWh = v; render(); }
+
 Object.assign(window, {login, register, logout, setWh, setTab, setQ, setFilter, doIn, doOut, destroyLot,
-  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal, exportTotalXlsx, reloadAll, openEditIn, saveEditIn});
+  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal, exportTotalXlsx, reloadAll, openEditIn, saveEditIn, openCo, saveCompany, setLogWh});
 </script>
 </body>
 </html>
