@@ -217,7 +217,7 @@ const authMsg = e => ({
   'auth/email-already-in-use':'Email này đã đăng ký.', 'auth/weak-password':'Mật khẩu cần ít nhất 6 ký tự.'
 }[e.code] || 'Không thực hiện được, hãy thử lại.');
 
-let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [], editTxId = '', customCo = {}, logWh = '', coTarget = '';
+let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [], allLots = [], editTxId = '', customCo = {}, logWh = '', coTarget = '';
 
 const getAll = async ref => (await getDocs(ref)).docs.map(d => ({id: d.id, ...d.data()}));
 const byName = (a,b) => a.name.localeCompare(b.name, 'vi');
@@ -317,11 +317,13 @@ async function loadTotals(){
   totals = {};
   perWh = {};
   allTxs = [];
+  allLots = [];
   for (const w of allowed()) {
     for (const l of await getAll(collection(db, 'warehouses', w.id, 'lots'))) {
       totals[l.itemId] = (totals[l.itemId] || 0) + l.qty;
       if (!perWh[l.itemId]) perWh[l.itemId] = {};
       perWh[l.itemId][w.id] = (perWh[l.itemId][w.id] || 0) + l.qty;
+      allLots.push({...l, whId: w.id});
     }
     const ts = await getAll(query(collection(db, 'warehouses', w.id, 'txs'), orderBy('ts', 'desc')));
     for (const t of ts) allTxs.push({...t, whId: w.id});
@@ -486,7 +488,7 @@ const flashHtml = () => flash ? `<p class="${flash.ok ? 'ok' : 'err'}">${esc(fla
 
 function stockView(){
   if (!wh) return noWh();
-  return `<div class="toolbar"><input placeholder="Tìm mã hoặc tên" oninput="drawStock(this.value)"></div>
+  return `<div class="toolbar"><input placeholder="Tìm mã hoặc tên" oninput="drawStock(this.value)"><button class="primary" onclick="exportLotsXlsx()">Xuất file Excel</button></div>
   <div class="card table-wrap"><table>
     <thead><tr><th>Mã</th><th>Hàng hóa</th><th>Số lô</th><th>Hạn dùng</th><th>Trạng thái</th><th class="num">Số lượng</th><th>Nhà cung cấp</th><th></th></tr></thead>
     <tbody id="srows"></tbody>
@@ -1309,8 +1311,34 @@ async function saveCompany(e){
 
 function setLogWh(v){ logWh = v; render(); }
 
+function exportLotsXlsx(){
+  if (typeof XLSX === 'undefined') return fail('Chưa tải được thư viện Excel. Kiểm tra kết nối rồi thử lại.');
+  const cols = ['Mã', 'Tên hàng', 'Quy cách', 'ĐVT', 'Số lô', 'Hạn dùng', 'Còn (ngày)', 'Số lượng', 'Nhà cung cấp'];
+  const rowOf = l => {
+    const it = itemOf(l.itemId);
+    return {'Mã': it.sku || '', 'Tên hàng': it.name || '', 'Quy cách': it.quy || '', 'ĐVT': it.unit || '',
+      'Số lô': l.lot, 'Hạn dùng': fmtDate(l.exp), 'Còn (ngày)': dayDiff(l.exp), 'Số lượng': l.qty, 'Nhà cung cấp': l.ncc || ''};
+  };
+  const byExp = (a, b) => a.exp.localeCompare(b.exp);
+  const empty = () => Object.fromEntries(cols.map(c => [c, '']));
+  const safeName = s => (s || 'Kho').replace(/[\\\/\?\*\[\]:]/g, ' ').trim().slice(0, 31) || 'Kho';
+  const wb = XLSX.utils.book_new();
+  const used = new Set();
+  const uniq = base => { let s = safeName(base), k = 2; while (used.has(s)) { s = safeName(base).slice(0, 28) + ' ' + k++; } used.add(s); return s; };
+
+  for (const w of allowed()) {
+    const rows = allLots.filter(l => l.whId === w.id).sort(byExp).map(rowOf);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [empty()]), uniq(w.name));
+  }
+  const all = allLots.slice().sort(byExp).map(l => ({'Kho': whName(l.whId), ...rowOf(l)}));
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(all.length ? all : [{'Kho': '', ...empty()}]), uniq('Tổng các kho'));
+
+  const buf = XLSX.write(wb, {bookType: 'xlsx', type: 'array'});
+  saveBlob(`ton-theo-lo-${ymd(new Date())}.xlsx`, new Blob([buf], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+}
+
 Object.assign(window, {login, register, logout, setWh, setTab, setQ, setFilter, doIn, doOut, destroyLot,
-  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal, exportTotalXlsx, reloadAll, openEditIn, saveEditIn, openCo, saveCompany, setLogWh});
+  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal, exportTotalXlsx, reloadAll, openEditIn, saveEditIn, openCo, saveCompany, setLogWh, exportLotsXlsx});
 </script>
 </body>
 </html>
