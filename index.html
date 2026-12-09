@@ -1251,10 +1251,14 @@ async function saveEditIn(e){
       if (!oldSnap.exists()) throw new Error('lô gốc không còn');
       const oldData = oldSnap.data();
       const oldLeft = oldData.qty - tx.qty;
-      if (oldLeft < 0) throw new Error('lô đã xuất bớt, không thể giảm số lượng nhập gốc');
+      const exported = tx.qty - oldData.qty;
       if (same) {
-        t.set(newRef, {itemId: it.id, lot, exp, qty: oldLeft + qty, ncc: ncc || oldData.ncc || ''});
+        const finalQty = oldLeft + qty;
+        if (finalQty < 0) throw new Error(`số lượng mới phải ít nhất ${n(exported)} vì đã xuất từ lô này`);
+        if (finalQty > 0) t.set(newRef, {itemId: it.id, lot, exp, qty: finalQty, ncc: ncc || oldData.ncc || ''});
+        else t.delete(newRef);
       } else {
+        if (oldLeft < 0) throw new Error('lô cũ đã xuất bớt, không thể chuyển phiếu sang lô khác');
         if (oldLeft > 0) t.set(oldRef, {...oldData, qty: oldLeft});
         else t.delete(oldRef);
         const nd = newSnap.exists() ? newSnap.data() : null;
