@@ -251,10 +251,12 @@ function applyAllocs(batch, whId, allocs){
 }
 
 async function act(fn, okText){
+  let ok = false;
   try {
     await fn();
     flash = {ok: true, text: okText};
     justDid = true;
+    ok = true;
   } catch(e) {
     console.error(e);
     flash = {ok: false, text: errMsg(e)};
@@ -265,6 +267,7 @@ async function act(fn, okText){
     flash = {ok: false, text: `Đã ghi phiếu nhưng chưa tải lại được dữ liệu (${e?.code || e?.message || 'lỗi không rõ'}). Bấm Tải lại.`};
   }
   render();
+  return ok;
 }
 
 async function reloadAll(){
@@ -630,7 +633,7 @@ function logView(){
   const list = (sel === 'ALL' ? allTxs : allTxs.filter(t => t.whId === sel)).slice().sort((a, b) => b.ts - a.ts);
   const opts = `<option value="ALL" ${sel === 'ALL' ? 'selected' : ''}>Tổng kho (tất cả kho)</option>`
     + allowed().map(w => `<option value="${w.id}" ${w.id === sel ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
-  const head = `<div class="toolbar"><select onchange="setLogWh(this.value)">${opts}</select></div>`;
+  const head = flashHtml() + `<div class="toolbar"><select onchange="setLogWh(this.value)">${opts}</select></div>`;
   if (!list.length) return head + '<div class="card"><p class="empty">Chưa có phiếu nào.</p></div>';
   return head + `<div class="card table-wrap"><table>
     <thead><tr><th>Thời gian</th><th>Kho</th><th>Mã</th><th>Tên hàng</th><th>Loại</th><th class="num">Số lượng</th><th>Số lô</th><th class="num">Tồn sau</th><th>Ghi chú</th><th>Người thực hiện</th><th></th></tr></thead>
@@ -1241,7 +1244,7 @@ async function saveEditIn(e){
   const same = newRef.path === oldRef.path;
 
   $('editDlg').close();
-  await act(async () => {
+  const ok = await act(async () => {
     await runTransaction(db, async t => {
       const oldSnap = await t.get(oldRef);
       const newSnap = same ? oldSnap : await t.get(newRef);
@@ -1262,6 +1265,8 @@ async function saveEditIn(e){
         no: tx.no || '', lotId: newId, lot, exp, ncc, ts: tx.ts, editedAt: Date.now(), editedBy: auth.currentUser?.email || ''});
     });
   }, 'Đã sửa phiếu nhập.');
+  if (ok) logWh = wh1;
+  render();
 }
 
 function allCompanies(){ return {...COMPANIES, ...customCo}; }
