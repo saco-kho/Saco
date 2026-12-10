@@ -1339,6 +1339,12 @@ function exportLotsXlsx(){
 
 function setDayF(k, v){ dayF[k] = v; render(); }
 
+function expOf(t){
+  if (t.exp) return fmtDate(t.exp);
+  const ex = [...new Set((t.parts || []).map(p => p.exp).filter(Boolean))];
+  return ex.map(fmtDate).join(', ');
+}
+
 function dailyView(){
   const f = dayF;
   const isIn = t => t === 'in' || t === 'chuyen_den';
@@ -1373,12 +1379,12 @@ function dailyView(){
     const nIn = rows.filter(t => isIn(t.type)).length, nOut = rows.filter(t => isOut(t.type)).length;
     return `<div class="card"><h2>${fmtDate(d)} <span class="hint">· Nhập ${nIn} dòng · Xuất ${nOut} dòng</span></h2>
       <div class="table-wrap"><table>
-        <thead><tr><th>Giờ</th><th>Kho</th><th>Mã</th><th>Tên hàng</th><th>Loại</th><th class="num">Số lượng</th><th>Số lô</th><th>Số phiếu</th><th>Người thực hiện</th></tr></thead>
+        <thead><tr><th>Giờ</th><th>Kho</th><th>Mã</th><th>Tên hàng</th><th>Loại</th><th class="num">Số lượng</th><th>Số lô</th><th>Hạn sử dụng</th><th>Lý do / ghi chú</th><th>Người thực hiện</th></tr></thead>
         <tbody>${rows.map(t => `<tr><td>${new Date(t.ts).toLocaleTimeString('vi-VN')}</td><td>${esc(whName(t.whId))}</td>
           <td>${esc(t.sku)}</td><td>${esc(t.name)}</td>
           <td><span class="tag ${t.type}">${TYPE[t.type] || t.type}</span></td>
           <td class="num">${isIn(t.type) ? '+' : '−'}${n(t.qty)} ${esc(t.unit)}</td>
-          <td>${esc(t.alloc)}</td><td>${esc(t.no || '')}</td><td>${esc(t.by)}</td></tr>`).join('')}</tbody>
+          <td>${esc(t.alloc)}</td><td>${esc(expOf(t))}</td><td>${esc(t.note || '')}</td><td>${esc(t.by)}</td></tr>`).join('')}</tbody>
       </table></div></div>`;
   }).join('');
 }
@@ -1408,7 +1414,7 @@ function exportDailyXlsx(){
     for (const t of rows) {
       detail.push({'Ngày': fmtDate(d), 'Giờ': new Date(t.ts).toLocaleTimeString('vi-VN'), 'Kho': whName(t.whId),
         'Mã': t.sku, 'Tên hàng': t.name, 'Loại': isIn(t.type) ? 'Nhập' : 'Xuất', 'Số lượng': t.qty, 'ĐVT': t.unit,
-        'Số lô': t.alloc || '', 'Số phiếu': t.no || '', 'Người thực hiện': t.by || ''});
+        'Số lô': t.alloc || '', 'Hạn sử dụng': expOf(t), 'Lý do / ghi chú': t.note || '', 'Người thực hiện': t.by || ''});
     }
     summary.push({'Ngày': fmtDate(d), 'Số dòng nhập': rows.filter(t => isIn(t.type)).length,
       'Số dòng xuất': rows.filter(t => isOut(t.type)).length});
