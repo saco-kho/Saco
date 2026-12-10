@@ -83,6 +83,10 @@ dialog::backdrop{background:rgba(22,32,43,.5)}
 .ln select{flex:1}
 .ln input{width:80px}
 .ln .sq,.sq{width:120px}
+.seg{display:inline-flex;border:1px solid var(--field);border-radius:var(--r);overflow:hidden}
+.seg button{background:#fff;border:0;padding:8px 12px;font:inherit;cursor:pointer;color:var(--ink)}
+.seg button+button{border-left:1px solid var(--field)}
+.seg button.on{background:var(--accent);color:#fff}
 @media(max-width:900px){.grid3{grid-template-columns:1fr}}
 @media(max-width:600px){.form-grid{grid-template-columns:1fr}}
 </style>
@@ -217,7 +221,7 @@ const authMsg = e => ({
   'auth/email-already-in-use':'Email này đã đăng ký.', 'auth/weak-password':'Mật khẩu cần ít nhất 6 ký tự.'
 }[e.code] || 'Không thực hiện được, hãy thử lại.');
 
-let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [], allLots = [], editTxId = '', customCo = {}, logWh = '', coTarget = '', dayF = {wh: 'ALL', from: '', to: '', mode: 'out'}, rptF = {wh: 'ALL', kind: 'all', val: '', partner: ''};
+let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [], allLots = [], editTxId = '', customCo = {}, logWh = '', coTarget = '', dayF = {wh: 'ALL', from: '', to: '', mode: 'out'}, rptF = {wh: '', kind: '', val: '', partner: ''};
 
 const getAll = async ref => (await getDocs(ref)).docs.map(d => ({id: d.id, ...d.data()}));
 const byName = (a,b) => a.name.localeCompare(b.name, 'vi');
@@ -1462,10 +1466,13 @@ function addPartner(map, p, t, qty){
   e.lines++;
 }
 
+function effWh(){ return rptF.wh || 'ALL'; }
+
 function partnerNames(){
   const f = rptF, pred = periodPred(f.kind, f.val), s = new Set();
+  if (!pred) return [];
   for (const t of allTxs) {
-    if (f.wh !== 'ALL' && t.whId !== f.wh) continue;
+    if (effWh() !== 'ALL' && t.whId !== effWh()) continue;
     if (!pred(ymd(new Date(t.ts)))) continue;
     if (t.type === 'in' && t.ncc) s.add(t.ncc);
     if (t.type === 'out' && t.rcv) s.add(t.rcv);
@@ -1474,15 +1481,16 @@ function partnerNames(){
 }
 
 function currentStock(id){
-  const f = rptF;
-  return f.wh === 'ALL' ? (totals[id] || 0) : ((perWh[id] || {})[f.wh] || 0);
+  const w = effWh();
+  return w === 'ALL' ? (totals[id] || 0) : ((perWh[id] || {})[w] || 0);
 }
 
 function reportData(){
   const f = rptF, pred = periodPred(f.kind, f.val), P = f.partner;
   const byItem = {}, ncc = {}, rcv = {}, peer = {}, count = {in: 0, out: 0, chuyen_di: 0, chuyen_den: 0};
+  if (!pred) return {items: [], ncc, rcv, peer, count};
   for (const t of allTxs) {
-    if (f.wh !== 'ALL' && t.whId !== f.wh) continue;
+    if (effWh() !== 'ALL' && t.whId !== effWh()) continue;
     if (!pred(ymd(new Date(t.ts)))) continue;
     if (P) {
       if (t.type === 'in' && t.ncc !== P) continue;
@@ -1517,22 +1525,28 @@ function partnerCard(title, map){
 }
 
 function reportView(){
-  const f = rptF, names = partnerNames();
-  const opts = `<option value="ALL" ${f.wh === 'ALL' ? 'selected' : ''}>Tổng kho (tất cả kho)</option>`
+  const f = rptF, names = partnerNames(), pred = periodPred(f.kind, f.val);
+  const whOpts = `<option value="" ${!f.wh ? 'selected' : ''}>-- Chọn kho --</option>`
+    + `<option value="ALL" ${f.wh === 'ALL' ? 'selected' : ''}>Tổng kho (tất cả kho)</option>`
     + allowed().map(w => `<option value="${w.id}" ${w.id === f.wh ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
-  const kinds = [['all', 'Toàn thời gian'], ['year', 'Theo năm'], ['month', 'Theo tháng'], ['day', 'Theo ngày']]
-    .map(([k, l]) => `<option value="${k}" ${f.kind === k ? 'selected' : ''}>${l}</option>`).join('');
-  const hint = f.kind === 'day' ? 'dd/mm/yyyy' : f.kind === 'month' ? 'mm/yyyy' : 'yyyy';
-  const partners = '<option value="">Tất cả công ty</option>'
+  const partners = '<option value="">-- Không chọn công ty --</option>'
     + names.map(p => `<option value="${esc(p)}" ${p === f.partner ? 'selected' : ''}>${esc(p)}</option>`).join('');
+  const seg = [['all', 'Toàn thời gian'], ['year', 'Năm'], ['month', 'Tháng'], ['day', 'Ngày']]
+    .map(([k, l]) => `<button class="${f.kind === k ? 'on' : ''}" onclick="setRptF('kind','${k}')">${l}</button>`).join('');
+  const hint = f.kind === 'day' ? 'dd/mm/yyyy' : f.kind === 'month' ? 'mm/yyyy' : f.kind === 'year' ? 'yyyy' : '';
   const head = `<div class="toolbar">
-      <select onchange="setRptF('wh',this.value)">${opts}</select>
-      <select onchange="setRptF('kind',this.value)">${kinds}</select>
-      ${f.kind === 'all' ? '' : `<input value="${esc(f.val)}" placeholder="${hint}" onchange="setRptF('val',this.value)">`}
-      <select onchange="setRptF('partner',this.value)">${partners}</select>
+      <select onchange="setRptF('wh',this.value)">${whOpts}</select>
+      <select onchange="setRptF('partner',this.value)" ${names.length ? '' : 'disabled'}>${partners}</select>
+    </div>
+    <div class="toolbar">
+      <div class="seg">${seg}</div>
+      ${hint ? `<input value="${esc(f.val)}" placeholder="${hint}" onchange="setRptF('val',this.value)">` : ''}
       <button class="primary" onclick="exportReportXlsx()">Xuất file Excel</button>
     </div>`;
-  if (!periodPred(f.kind, f.val)) return head + `<p class="err">Kỳ không hợp lệ. Nhập đúng dạng ${hint}.</p>`;
+
+  if (!f.wh && !f.partner) return head + '<div class="card"><p class="empty">Chọn kho hoặc công ty để xem số liệu.</p></div>';
+  if (!f.kind) return head + '<div class="card"><p class="empty">Chọn kỳ: Năm, Tháng hoặc Ngày.</p></div>';
+  if (!pred) return head + `<p class="err">Ngày tháng năm không hợp lệ. Nhập đúng dạng ${hint}.</p>`;
 
   const R = reportData();
   if (!R.items.length) return head + '<div class="card"><p class="empty">Không có phát sinh trong kỳ này.</p></div>';
@@ -1543,13 +1557,14 @@ function reportView(){
         <td class="num">${n(r.nhap)}</td><td class="num">${n(r.chuyenDen)}</td><td class="num">${n(r.xuat)}</td><td class="num">${n(r.chuyenDi)}</td>
         <td class="num"><b>${n(currentStock(r.id))}</b></td></tr>`).join('')}</tbody>
     </table></div>
-    <p class="hint">Số dòng: nhập ${R.count.in}, xuất ${R.count.out}, chuyển đến ${R.count.chuyen_den}, chuyển đi ${R.count.chuyen_di}. Tồn hiện tại là số hiện có ở thời điểm xem, không theo kỳ. Mỗi mặt hàng có đơn vị riêng nên tổng được tính theo từng mặt hàng.</p></div>`;
+    <p class="hint">Số dòng: nhập ${R.count.in}, xuất ${R.count.out}, chuyển đến ${R.count.chuyen_den}, chuyển đi ${R.count.chuyen_di}. Tồn hiện tại là số có sẵn lúc xem, không theo kỳ. Mỗi mặt hàng có đơn vị riêng nên tổng được tính theo từng mặt hàng.</p></div>`;
   return head + grand + partnerCard('Nhà cung cấp (nhập vào kho)', R.ncc) + partnerCard('Người nhận (xuất khỏi kho)', R.rcv) + partnerCard('Chuyển kho', R.peer);
 }
 
 function exportReportXlsx(){
   if (typeof XLSX === 'undefined') return fail('Chưa tải được thư viện Excel. Kiểm tra kết nối rồi thử lại.');
-  if (!periodPred(rptF.kind, rptF.val)) return fail('Kỳ không hợp lệ.');
+  if (!(rptF.wh || rptF.partner)) return fail('Chọn kho hoặc công ty trước khi xuất.');
+  if (!periodPred(rptF.kind, rptF.val)) return fail('Chọn kỳ và nhập đúng ngày tháng năm trước khi xuất.');
   const R = reportData();
   if (!R.items.length) return fail('Không có dữ liệu để xuất.');
   const empty = keys => Object.fromEntries(keys.map(k => [k, '']));
