@@ -217,7 +217,7 @@ const authMsg = e => ({
   'auth/email-already-in-use':'Email này đã đăng ký.', 'auth/weak-password':'Mật khẩu cần ít nhất 6 ký tự.'
 }[e.code] || 'Không thực hiện được, hãy thử lại.');
 
-let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [], allLots = [], editTxId = '', customCo = {}, logWh = '', coTarget = '', dayF = {wh: 'ALL', from: '', to: '', onlyOut: true};
+let me = null, screen = 'loading', authErr = '', items = [], whs = [], users = [], wh = '', lots = [], txs = [], tab = 'stock', q = '', filterItem = '', editId = null, flash = null, justDid = false, totals = {}, perWh = {}, allTxs = [], allLots = [], editTxId = '', customCo = {}, logWh = '', coTarget = '', dayF = {wh: 'ALL', from: '', to: '', onlyOut: true}, rptF = {wh: 'ALL', kind: 'all', val: ''};
 
 const getAll = async ref => (await getDocs(ref)).docs.map(d => ({id: d.id, ...d.data()}));
 const byName = (a,b) => a.name.localeCompare(b.name, 'vi');
@@ -702,8 +702,8 @@ function adminView(){
 
 function appView(){
   const ok = allowed();
-  const tabs = [['stock','Tồn theo lô'],['total','Tổng kho'],['in','Nhập kho'],['out','Xuất kho'],['tr','Chuyển kho'],['card','Thẻ kho'],['log','Lịch sử'],['daily','Nhập xuất theo ngày'],['items','Hàng hóa'], ...(isAdmin() ? [['admin','Quản trị']] : [])];
-  const views = {stock: stockView, total: totalView, in: ioView, out: ioView, tr: ioView, card: cardView, log: logView, daily: dailyView, items: itemsView, admin: adminView};
+  const tabs = [['stock','Tồn theo lô'],['total','Tổng kho'],['in','Nhập kho'],['out','Xuất kho'],['tr','Chuyển kho'],['card','Thẻ kho'],['log','Lịch sử'],['daily','Nhập xuất theo ngày'],['report','Báo cáo'],['items','Hàng hóa'], ...(isAdmin() ? [['admin','Quản trị']] : [])];
+  const views = {stock: stockView, total: totalView, in: ioView, out: ioView, tr: ioView, card: cardView, log: logView, daily: dailyView, report: reportView, items: itemsView, admin: adminView};
   return `<div class="top">
     <select onchange="setWh(this.value)" ${ok.length ? '' : 'disabled'} aria-label="Chọn kho">
       ${ok.length ? ok.map(w => `<option value="${w.id}" ${w.id === wh ? 'selected' : ''}>${esc(w.name)}</option>`).join('') : '<option>Chưa được phân kho</option>'}
@@ -1426,8 +1426,110 @@ function exportDailyXlsx(){
   saveBlob(`nhap-xuat-theo-ngay-${ymd(new Date())}.xlsx`, new Blob([buf], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
 }
 
+function setRptF(k, v){
+  rptF[k] = v;
+  if (k === 'kind') rptF.val = '';
+  render();
+}
+
+function periodPred(kind, val){
+  if (kind === 'all') return () => true;
+  if (kind === 'day') { const d = parseVN(val); return d ? (x => x === d) : null; }
+  const m = /^(\d{1,2})\/(\d{4})$/.exec((val || '').trim());
+  if (!m || +m[1] < 1 || +m[1] > 12) return null;
+  const pre = `${m[2]}-${z(+m[1])}-`;
+  return x => x.startsWith(pre);
+}
+
+function addPartner(map, p, t, qty){
+  if (!map[p]) map[p] = {};
+  const e = map[p][t.itemId] || (map[p][t.itemId] = {sku: t.sku, name: t.name, unit: t.unit, qty: 0, lines: 0});
+  e.qty += qty;
+  e.lines++;
+}
+
+function reportData(){
+  const f = rptF, pred = periodPred(f.kind, f.val);
+  const byItem = {}, ncc = {}, rcv = {}, peer = {}, count = {in: 0, out: 0, chuyen_di: 0, chuyen_den: 0};
+  for (const t of allTxs) {
+    if (f.wh !== 'ALL' && t.whId !== f.wh) continue;
+    if (!pred(ymd(new Date(t.ts)))) continue;
+    count[t.type] = (count[t.type] || 0) + 1;
+    if (!byItem[t.itemId]) byItem[t.itemId] = {sku: t.sku, name: t.name, unit: t.unit, nhap: 0, chuyenDen: 0, xuat: 0, chuyenDi: 0};
+    const it = byItem[t.itemId];
+    if (t.type === 'in') { it.nhap += t.qty; addPartner(ncc, t.ncc || '(không ghi)', t, t.qty); }
+    else if (t.type === 'out') { it.xuat += t.qty; addPartner(rcv, t.rcv || '(không ghi)', t, t.qty); }
+    else if (t.type === 'chuyen_di') { it.chuyenDi += t.qty; addPartner(peer, `Đến: ${t.peer || ''}`, t, t.qty); }
+    else if (t.type === 'chuyen_den') { it.chuyenDen += t.qty; addPartner(peer, `Từ: ${t.peer || ''}`, t, t.qty); }
+  }
+  const items = Object.values(byItem).sort((a, b) => a.sku.localeCompare(b.sku));
+  return {items, ncc, rcv, peer, count};
+}
+
+function partnerRows(map){
+  return Object.keys(map).sort().flatMap(p =>
+    Object.values(map[p]).sort((a, b) => a.sku.localeCompare(b.sku))
+      .map(e => ({'Đối tác': p, 'Mã': e.sku, 'Tên hàng': e.name, 'ĐVT': e.unit, 'Số lượng': e.qty, 'Số dòng': e.lines})));
+}
+
+function partnerCard(title, map){
+  const rows = partnerRows(map);
+  if (!rows.length) return `<div class="card"><h2>${title}</h2><p class="empty">Không có phát sinh trong kỳ này.</p></div>`;
+  return `<div class="card"><h2>${title}</h2><div class="table-wrap"><table>
+    <thead><tr><th>Đối tác</th><th>Mã</th><th>Tên hàng</th><th>ĐVT</th><th class="num">Số lượng</th><th class="num">Số dòng</th></tr></thead>
+    <tbody>${rows.map(r => `<tr><td>${esc(r['Đối tác'])}</td><td>${esc(r['Mã'])}</td><td>${esc(r['Tên hàng'])}</td><td>${esc(r['ĐVT'])}</td><td class="num">${n(r['Số lượng'])}</td><td class="num">${r['Số dòng']}</td></tr>`).join('')}</tbody>
+  </table></div></div>`;
+}
+
+function reportView(){
+  const f = rptF;
+  const opts = `<option value="ALL" ${f.wh === 'ALL' ? 'selected' : ''}>Tổng kho (tất cả kho)</option>`
+    + allowed().map(w => `<option value="${w.id}" ${w.id === f.wh ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+  const kinds = [['all', 'Toàn thời gian'], ['month', 'Theo tháng'], ['day', 'Theo ngày']]
+    .map(([k, l]) => `<option value="${k}" ${f.kind === k ? 'selected' : ''}>${l}</option>`).join('');
+  const hint = f.kind === 'day' ? 'dd/mm/yyyy' : 'mm/yyyy';
+  const head = `<div class="toolbar">
+      <select onchange="setRptF('wh',this.value)">${opts}</select>
+      <select onchange="setRptF('kind',this.value)">${kinds}</select>
+      ${f.kind === 'all' ? '' : `<input value="${esc(f.val)}" placeholder="${hint}" onchange="setRptF('val',this.value)">`}
+      <button class="primary" onclick="exportReportXlsx()">Xuất file Excel</button>
+    </div>`;
+  if (!periodPred(f.kind, f.val)) return head + `<p class="err">Kỳ không hợp lệ. Nhập đúng dạng ${hint}.</p>`;
+
+  const R = reportData();
+  if (!R.items.length) return head + '<div class="card"><p class="empty">Không có phát sinh trong kỳ này.</p></div>';
+  const grand = `<div class="card"><h2>Tổng cuối cùng</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Mã</th><th>Tên hàng</th><th>ĐVT</th><th class="num">Nhập</th><th class="num">Chuyển đến</th><th class="num">Xuất</th><th class="num">Chuyển đi</th><th class="num">Chênh lệch</th></tr></thead>
+      <tbody>${R.items.map(r => `<tr><td>${esc(r.sku)}</td><td>${esc(r.name)}</td><td>${esc(r.unit)}</td>
+        <td class="num">${n(r.nhap)}</td><td class="num">${n(r.chuyenDen)}</td><td class="num">${n(r.xuat)}</td><td class="num">${n(r.chuyenDi)}</td>
+        <td class="num"><b>${n(r.nhap + r.chuyenDen - r.xuat - r.chuyenDi)}</b></td></tr>`).join('')}</tbody>
+    </table></div>
+    <p class="hint">Số dòng: nhập ${R.count.in}, xuất ${R.count.out}, chuyển đến ${R.count.chuyen_den}, chuyển đi ${R.count.chuyen_di}. Mỗi mặt hàng có đơn vị riêng nên tổng được tính theo từng mặt hàng.</p></div>`;
+  return head + grand + partnerCard('Nhà cung cấp (nhập vào kho)', R.ncc) + partnerCard('Người nhận (xuất khỏi kho)', R.rcv) + partnerCard('Chuyển kho', R.peer);
+}
+
+function exportReportXlsx(){
+  if (typeof XLSX === 'undefined') return fail('Chưa tải được thư viện Excel. Kiểm tra kết nối rồi thử lại.');
+  if (!periodPred(rptF.kind, rptF.val)) return fail('Kỳ không hợp lệ.');
+  const R = reportData();
+  if (!R.items.length) return fail('Không có dữ liệu để xuất.');
+  const empty = keys => Object.fromEntries(keys.map(k => [k, '']));
+  const grandRows = R.items.map(r => ({'Mã': r.sku, 'Tên hàng': r.name, 'ĐVT': r.unit, 'Nhập': r.nhap,
+    'Chuyển đến': r.chuyenDen, 'Xuất': r.xuat, 'Chuyển đi': r.chuyenDi, 'Chênh lệch': r.nhap + r.chuyenDen - r.xuat - r.chuyenDi}));
+  const partnerKeys = ['Đối tác', 'Mã', 'Tên hàng', 'ĐVT', 'Số lượng', 'Số dòng'];
+  const sheetOf = rows => XLSX.utils.json_to_sheet(rows.length ? rows : [empty(partnerKeys)]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(grandRows), 'Tổng cuối cùng');
+  XLSX.utils.book_append_sheet(wb, sheetOf(partnerRows(R.ncc)), 'Nhà cung cấp');
+  XLSX.utils.book_append_sheet(wb, sheetOf(partnerRows(R.rcv)), 'Người nhận');
+  XLSX.utils.book_append_sheet(wb, sheetOf(partnerRows(R.peer)), 'Chuyển kho');
+  const buf = XLSX.write(wb, {bookType: 'xlsx', type: 'array'});
+  saveBlob(`bao-cao-kho-${ymd(new Date())}.xlsx`, new Blob([buf], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+}
+
 Object.assign(window, {login, register, logout, setWh, setTab, setQ, setFilter, doIn, doOut, destroyLot,
-  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal, exportTotalXlsx, reloadAll, openEditIn, saveEditIn, openCo, saveCompany, setLogWh, exportLotsXlsx, setDayF, exportDailyXlsx});
+  saveUser, addWh, openItem, saveItem, deleteItem, loaiChanged, exportXlsx, backupJson, restoreBackup, printTx, setPi, setOx, setLine, pickItem, pickRecipient, addLine, delLine, doOutMulti, printExport, pickTrItem, setTrLine, addTrLine, delTrLine, doTransferMulti, printTransfer, fillItems, drawStock, drawTotal, exportTotalXlsx, reloadAll, openEditIn, saveEditIn, openCo, saveCompany, setLogWh, exportLotsXlsx, setDayF, exportDailyXlsx, setRptF, exportReportXlsx});
 </script>
 </body>
 </html>
